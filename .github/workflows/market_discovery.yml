@@ -1,0 +1,50 @@
+
+name: D.A.T.E. - Phase 1 Market Discovery
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: date-phase1-market-discovery
+  cancel-in-progress: false
+
+jobs:
+  market-discovery:
+    name: Scan Deriv Synthetic Markets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run public market scanner
+        run: |
+          python market_scanner.py \
+            --history-count 100 \
+            --max-symbols 60 \
+            --watch-count 3 \
+            --live-seconds 8
+
+      - name: Upload market discovery reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: date-phase1-market-discovery
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 7
