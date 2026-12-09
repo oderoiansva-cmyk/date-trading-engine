@@ -150,6 +150,7 @@ def inspect_timestamp_sequence(candles, symbol):
     duplicate_count = 0
     backward_count = 0
     non_multiple_count = 0
+    long_gap_examples = []
 
     previous_epoch = None
     previous_index = None
@@ -184,11 +185,36 @@ def inspect_timestamp_sequence(candles, symbol):
                 if len(irregular) < MAX_IRREGULAR_EXAMPLES:
                     irregular.append(item)
 
+            if difference > GRANULARITY:
+                previous_candle = candles[previous_index]
+                current_candle = candles[index]
+
+                next_candle = (
+                    candles[index + 1]
+                    if index + 1 < len(candles)
+                    else None
+                )
+
+                long_gap_examples.append({
+                    **item,
+                    "previous_candle_raw": previous_candle,
+                    "current_candle_raw": current_candle,
+                    "next_candle_raw": next_candle
+                })
+
         previous_epoch = epoch
         previous_index = index
 
     positive_intervals = [
         value for value in intervals if value > 0
+    ]
+
+    first_two_candles = [
+        {
+            "response_index": index,
+            "candle_raw": candles[index]
+        }
+        for index in range(min(2, len(candles)))
     ]
 
     diagnostic = {
@@ -231,7 +257,10 @@ def inspect_timestamp_sequence(candles, symbol):
             ),
             None
         ),
+        "first_two_candles_raw": first_two_candles,
         "irregular_interval_examples": irregular,
+        "long_gap_count": len(long_gap_examples),
+        "long_gap_examples": long_gap_examples[:10],
         "malformed_epoch_examples": malformed[:10]
     }
 
