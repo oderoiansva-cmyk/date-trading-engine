@@ -10,7 +10,7 @@ import json
 import math
 import os
 import re
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -24,7 +24,6 @@ MIN_INTRADAY_DAYS = 60
 MIN_COMPLETE_DAYS = 30
 MIN_COVERAGE = 98.0
 MAX_UNEXPLAINED_GAP_SECONDS = 900
-
 MIN_SCALPING_TICK_DAYS = 30
 
 
@@ -99,10 +98,9 @@ def load_symbol(symbol, paths):
                         if epoch <= 0:
                             raise ValueError("Invalid epoch")
 
-                        if epoch % GRANULARITY != 0:
-                            raise ValueError(
-                                "Candle epoch is not minute-aligned"
-                            )
+                        # Match archive integrity rules:
+                        # do not require epoch % 60 == 0.
+                        # Validate interval spacing below.
 
                         if not all(
                             math.isfinite(value) and value > 0
@@ -327,19 +325,16 @@ def qualify_intraday(item):
         > MAX_UNEXPLAINED_GAP_SECONDS
     ):
         reasons.append(
-            "Unexplained gap exceeds 15 minutes"
+            "Gap exceeds 15 minutes; cause requires review"
         )
 
-    status = "QUALIFIED" if not reasons else "NOT_QUALIFIED"
-
     return {
-        "status": status,
+        "status": "QUALIFIED" if not reasons else "NOT_QUALIFIED",
         "reasons": reasons
     }
 
 
 def qualify_scalping(item):
-    # This project currently has no qualified historical tick archive.
     return {
         "status": "NOT_QUALIFIED",
         "reasons": [
@@ -387,7 +382,6 @@ def main():
         for symbol, paths in sorted(grouped.items())
     ]
 
-    # Deterministic snapshot ID from the source-file content hashes.
     identity = hashlib.sha256()
 
     for item in results:
@@ -468,9 +462,10 @@ def main():
         "trading_enabled": False,
         "policy_version": "1.0",
         "preparation_method": (
-            "Validate, sort chronologically, remove duplicate copies "
-            "only after recording duplicate failures, and preserve "
-            "original valid OHLC text values."
+            "Validate source records, sort chronologically, "
+            "record duplicate and ordering failures, and preserve "
+            "original valid OHLC text values. No missing candles "
+            "are fabricated or interpolated."
         ),
         "qualification_thresholds": {
             "intraday_minimum_days": MIN_INTRADAY_DAYS,
