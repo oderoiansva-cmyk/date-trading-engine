@@ -8,7 +8,10 @@ from datetime import datetime, timezone
 import websocket
 
 WS_URL = "wss://api.derivws.com/trading/v1/options/ws/public"
-HISTORY_COUNT = 100
+
+# Phase 3: deeper historical research
+HISTORY_COUNT = 5000
+
 MAX_SYMBOLS = 60
 REQUEST_TIMEOUT = 20
 
@@ -48,7 +51,9 @@ class DerivScanner:
 
                 if response.get("error"):
                     raise RuntimeError(
-                        response["error"].get("message", "Deriv API error")
+                        response["error"].get(
+                            "message", "Deriv API error"
+                        )
                     )
 
                 if response.get("req_id") == req_id:
@@ -97,14 +102,12 @@ class DerivScanner:
         response = self.request({
             "active_symbols": "full"
         })
-
         return response.get("active_symbols", [])
 
     def get_contracts(self, symbol):
         response = self.request({
             "contracts_for": symbol
         })
-
         return response.get(
             "contracts_for", {}
         ).get("available", [])
@@ -125,11 +128,33 @@ class DerivScanner:
         )
 
 
+def validate_history(prices, times):
+    price_count = len(prices)
+    time_count = len(times)
+
+    timestamps_ordered = all(
+        times[i] <= times[i + 1]
+        for i in range(len(times) - 1)
+    )
+
+    return {
+        "price_count": price_count,
+        "time_count": time_count,
+        "arrays_aligned": price_count == time_count,
+        "timestamps_ordered": timestamps_ordered,
+        "duplicate_timestamp_count": (
+            len(times) - len(set(times))
+            if times else 0
+        )
+    }
+
+
 def main():
     log("======================================")
     log("D.A.T.E. MARKET DATA ENGINE")
-    log("PHASE 1 - FULL HISTORICAL COLLECTION")
+    log("PHASE 3 - DEEPER HISTORICAL COLLECTION")
     log("======================================")
+    log(f"Requested ticks per instrument: {HISTORY_COUNT}")
 
     os.makedirs("reports", exist_ok=True)
 
@@ -139,6 +164,7 @@ def main():
         "engine": "D.A.T.E. Market Data Engine",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "endpoint": WS_URL,
+        "requested_history_count": HISTORY_COUNT,
         "authenticated": False,
         "trading_enabled": False,
         "symbols": []
@@ -173,9 +199,11 @@ def main():
                 "subgroup": item.get("subgroup"),
                 "submarket": item.get("submarket"),
                 "contracts": [],
+                "requested_history_count": HISTORY_COUNT,
                 "history_count": 0,
                 "history_prices": [],
                 "history_times": [],
+                "history_validation": None,
                 "first_price": None,
                 "latest_price": None,
                 "status": "started"
@@ -202,10 +230,13 @@ def main():
 
                 prices, times = scanner.get_history(symbol)
 
-                # Keep the complete historical series for Phase 2.
                 record["history_prices"] = prices
                 record["history_times"] = times
                 record["history_count"] = len(prices)
+
+                record["history_validation"] = validate_history(
+                    prices, times
+                )
 
                 if prices:
                     record["first_price"] = prices[0]
@@ -213,7 +244,10 @@ def main():
 
                 record["status"] = "success"
 
-                log(f"Historical prices received: {len(prices)}")
+                log(
+                    f"Prices received: {len(prices)} "
+                    f"| Timestamps: {len(times)}"
+                )
 
             except Exception as error:
                 record["status"] = "error"
@@ -239,6 +273,16 @@ def main():
         if item["status"] == "error"
     ]
 
+    aligned = [
+        item for item in successful
+        if item["history_validation"]["arrays_aligned"]
+    ]
+
+    ordered = [
+        item for item in successful
+        if item["history_validation"]["timestamps_ordered"]
+    ]
+
     output["summary"] = {
         "active_symbols_received": len(all_symbols),
         "synthetic_candidates": len(candidates),
@@ -247,7 +291,10 @@ def main():
         "recorded_candidates": len(output["symbols"]),
         "historical_price_count": sum(
             item["history_count"] for item in successful
-        )
+        ),
+        "requested_history_count_per_symbol": HISTORY_COUNT,
+        "symbols_with_aligned_arrays": len(aligned),
+        "symbols_with_ordered_timestamps": len(ordered)
     }
 
     with open(
@@ -258,8 +305,13 @@ def main():
         json.dump(output, file, indent=2)
 
     fields = [
-        "symbol", "display_name", "history_count",
-        "first_price", "latest_price", "status", "error"
+        "symbol",
+        "display_name",
+        "history_count",
+        "first_price",
+        "latest_price",
+        "status",
+        "error"
     ]
 
     with open(
@@ -269,7 +321,10 @@ def main():
         encoding="utf-8"
     ) as file:
 
-        writer = csv.DictWriter(file, fieldnames=fields)
+        writer = csv.DictWriter(
+            file,
+            fieldnames=fields
+        )
         writer.writeheader()
 
         for item in output["symbols"]:
