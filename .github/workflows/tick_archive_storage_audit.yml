@@ -1,0 +1,57 @@
+
+name: D.A.T.E. - Tick Archive Storage Audit
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: date-tick-archive-storage-audit
+  cancel-in-progress: false
+
+jobs:
+  storage-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout D.A.T.E. engine
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: engine
+          fetch-depth: 1
+
+      - name: Checkout complete tick archive history
+        uses: actions/checkout@v4
+        with:
+          ref: research-data
+          path: archive
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run tick archive storage audit
+        working-directory: engine
+        env:
+          DATE_TICK_ARCHIVE_ROOT: ../archive/tick_data
+          DATE_TICK_GIT_ROOT: ../archive
+        run: python -u tick_archive_storage_audit.py
+
+      - name: Upload storage audit reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: date-tick-archive-storage-report
+          path: |
+            engine/reports/tick_archive_storage_latest.json
+            engine/reports/tick_archive_storage_projection_latest.csv
+          if-no-files-found: warn
+          retention-days: 30
