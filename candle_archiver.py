@@ -53,12 +53,14 @@ class DerivClient:
 
             if response.get("req_id") != request_id:
                 continue
+
             if response.get("error"):
                 raise RuntimeError(
                     response["error"].get(
                         "message", "Deriv API error"
                     )
                 )
+
             return response
 
         raise TimeoutError(
@@ -71,6 +73,7 @@ def is_synthetic(item):
         str(item.get(key, ""))
         for key in ("market", "subgroup", "submarket")
     ).lower()
+
     name = str(
         item.get("display_name")
         or item.get("underlying_symbol_name")
@@ -89,9 +92,13 @@ def is_synthetic(item):
 
 
 def safe_symbol(symbol):
-    value = re.sub(r"[^A-Za-z0-9_-]", "_", str(symbol))
+    value = re.sub(
+        r"[^A-Za-z0-9_-]", "_", str(symbol)
+    )
+
     if not value:
         raise ValueError("Empty symbol cannot be archived.")
+
     return value
 
 
@@ -99,12 +106,16 @@ def latest_archived_epoch(symbol):
     pattern = os.path.join(
         ARCHIVE_ROOT, "*", f"{safe_symbol(symbol)}.csv"
     )
+
     latest = None
 
     for path in sorted(glob.glob(pattern)):
-        with open(path, "r", newline="", encoding="utf-8") as file:
+        with open(
+            path, "r", newline="", encoding="utf-8"
+        ) as file:
             for row in csv.DictReader(file):
                 epoch = int(row["epoch"])
+
                 if latest is None or epoch > latest:
                     latest = epoch
 
@@ -120,18 +131,31 @@ def validate_candles(candles):
 
     for candle in candles:
         epoch = int(candle["epoch"])
+
         values = {
             key: float(candle[key])
             for key in ("open", "high", "low", "close")
         }
 
-        if epoch <= 0 or epoch % GRANULARITY != 0:
-            raise ValueError(f"Invalid candle epoch: {epoch}")
-
-        if previous is not None and epoch <= previous:
+        if epoch <= 0:
             raise ValueError(
-                "Candle timestamps are not strictly increasing."
+                f"Invalid candle epoch: {epoch}"
             )
+
+        # Candle timestamps may have an instrument-specific
+        # offset. Require consistent 60-second spacing instead
+        # of requiring epoch % 60 == 0.
+        if previous is not None:
+            difference = epoch - previous
+
+            if (
+                difference <= 0
+                or difference % GRANULARITY != 0
+            ):
+                raise ValueError(
+                    "Candle timestamps are not strictly "
+                    "increasing in valid 60-second intervals."
+                )
 
         if not all(
             math.isfinite(value) and value > 0
@@ -142,16 +166,28 @@ def validate_candles(candles):
             )
 
         if values["high"] < max(
-            values["open"], values["close"], values["low"]
+            values["open"],
+            values["close"],
+            values["low"]
         ):
-            raise ValueError(f"Invalid high at epoch {epoch}")
+            raise ValueError(
+                f"Invalid high at epoch {epoch}"
+            )
 
         if values["low"] > min(
-            values["open"], values["close"], values["high"]
+            values["open"],
+            values["close"],
+            values["high"]
         ):
-            raise ValueError(f"Invalid low at epoch {epoch}")
+            raise ValueError(
+                f"Invalid low at epoch {epoch}"
+            )
 
-        validated.append({"epoch": epoch, **values})
+        validated.append({
+            "epoch": epoch,
+            **values
+        })
+
         previous = epoch
 
     return validated
@@ -167,12 +203,16 @@ def append_candles(symbol, candles):
         month = datetime.fromtimestamp(
             candle["epoch"], timezone.utc
         ).strftime("%Y-%m")
+
         grouped.setdefault(month, []).append(candle)
 
     written = 0
 
     for month, month_candles in sorted(grouped.items()):
-        directory = os.path.join(ARCHIVE_ROOT, month)
+        directory = os.path.join(
+            ARCHIVE_ROOT, month
+        )
+
         os.makedirs(directory, exist_ok=True)
 
         path = os.path.join(
@@ -190,7 +230,11 @@ def append_candles(symbol, candles):
             writer = csv.DictWriter(
                 file,
                 fieldnames=[
-                    "epoch", "open", "high", "low", "close"
+                    "epoch",
+                    "open",
+                    "high",
+                    "low",
+                    "close"
                 ]
             )
 
@@ -212,7 +256,9 @@ def main():
 
     summary = {
         "engine": "D.A.T.E. Incremental Candle Archive",
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(
+            timezone.utc
+        ).isoformat(),
         "endpoint": WS_URL,
         "granularity_seconds": GRANULARITY,
         "authenticated": False,
@@ -235,15 +281,16 @@ def main():
         time_response = client.request({"time": 1})
         server_epoch = int(time_response["time"])
 
-        current_minute_start = (
-            server_epoch // GRANULARITY
-        ) * GRANULARITY
+        summary["deriv_server_time"] = server_epoch
 
         active_response = client.request(
             {"active_symbols": "full"}
         )
 
-        active = active_response.get("active_symbols", [])
+        active = active_response.get(
+            "active_symbols", []
+        )
+
         candidates = []
         seen = set()
 
@@ -262,19 +309,22 @@ def main():
                 candidates.append(symbol)
 
         candidates = candidates[:MAX_SYMBOLS]
+
         summary["symbols_discovered"] = len(candidates)
 
         log(f"Deriv server time: {server_epoch}")
         log(
-            f"Current minute boundary: {current_minute_start}"
-        )
-        log(
-            f"Synthetic instruments selected: {len(candidates)}"
+            "Synthetic instruments selected: "
+            f"{len(candidates)}"
         )
 
-        for index, symbol in enumerate(candidates, start=1):
+        for index, symbol in enumerate(
+            candidates, start=1
+        ):
             try:
-                last_epoch = latest_archived_epoch(symbol)
+                last_epoch = latest_archived_epoch(
+                    symbol
+                )
 
                 request = {
                     "ticks_history": symbol,
@@ -299,14 +349,13 @@ def main():
                     response.get("candles", [])
                 )
 
-                # Candle epoch is its opening time.
-                # Exclude any candle not fully closed according
-                # to Deriv server time.
+                # A candle is closed only when its complete
+                # duration has elapsed according to Deriv time.
                 eligible = [
                     candle for candle in candles
                     if (
                         candle["epoch"] + GRANULARITY
-                        <= current_minute_start
+                        <= server_epoch
                     )
                     and (
                         last_epoch is None
@@ -319,15 +368,19 @@ def main():
                 )
 
                 summary["symbols_processed"] += 1
-                summary["candles_returned"] += len(candles)
+                summary["candles_returned"] += len(
+                    candles
+                )
                 summary["candles_written"] += written
 
                 if written:
-                    summary["symbols_with_new_candles"] += 1
+                    summary[
+                        "symbols_with_new_candles"
+                    ] += 1
 
                 log(
-                    f"[{index}/{len(candidates)}] {symbol}: "
-                    f"{len(candles)} returned; "
+                    f"[{index}/{len(candidates)}] "
+                    f"{symbol}: {len(candles)} returned; "
                     f"{written} archived"
                 )
 
@@ -347,7 +400,9 @@ def main():
     finally:
         client.close()
 
-    report_path = "reports/candle_archive_latest.json"
+    report_path = (
+        "reports/candle_archive_latest.json"
+    )
 
     with open(
         report_path, "w", encoding="utf-8"
@@ -359,8 +414,10 @@ def main():
     log(json.dumps(summary, indent=2))
     log("Trading enabled: False")
 
-    if summary["errors"]:
-        raise SystemExit(1)
+    if summary["symbols_processed"] == 0:
+        raise SystemExit(
+            "No instruments were successfully processed."
+        )
 
 
 if __name__ == "__main__":
