@@ -17,8 +17,13 @@ WS_URL = "wss://api.derivws.com/trading/v1/options/ws/public"
 PILOT_SYMBOLS = ["1HZ25V", "R_25"]
 
 WINDOW_SECONDS = 24 * 60 * 60
-WINDOW_CHUNK_SECONDS = 60 * 60
+WINDOW_CHUNK_SECONDS = 15 * 60
+
 REQUEST_TICK_LIMIT = 5000
+
+# The previous pilot repeatedly received exactly 2,000 records.
+# Treat that observed ceiling as a possible truncation signal.
+OBSERVED_RESPONSE_CEILING = 2000
 
 REQUEST_TIMEOUT = 30
 REQUEST_PAUSE = 0.25
@@ -83,7 +88,13 @@ class DerivClient:
         )
 
 
-def validate_window(prices, times, symbol, start_epoch, end_epoch):
+def validate_window(
+    prices,
+    times,
+    symbol,
+    start_epoch,
+    end_epoch
+):
     if len(prices) != len(times):
         raise ValueError(
             f"{symbol}: price/time arrays are misaligned."
@@ -117,6 +128,57 @@ def validate_window(prices, times, symbol, start_epoch, end_epoch):
         )
 
     return records
+
+
+def interval_metrics(timestamps):
+    intervals = [
+        timestamps[i] - timestamps[i - 1]
+        for i in range(1, len(timestamps))
+    ]
+
+    positive_intervals = [
+        value for value in intervals if value > 0
+    ]
+
+    counts = Counter(intervals)
+
+    if positive_intervals:
+        typical_interval = Counter(
+            positive_intervals
+        ).most_common(1)[0][0]
+
+        # Diagnostic threshold only; not a claim about
+        # Deriv service guarantees or market behaviour.
+        gap_threshold = max(
+            5,
+            typical_interval * 3
+        )
+
+        large_gaps = [
+            value for value in positive_intervals
+            if value > gap_threshold
+        ]
+    else:
+        typical_interval = None
+        gap_threshold = None
+        large_gaps = []
+
+    return {
+        "interval_counts_seconds": {
+            str(key): value
+            for key, value in sorted(counts.items())
+        },
+        "minimum_interval_seconds": (
+            min(intervals) if intervals else None
+        ),
+        "maximum_interval_seconds": (
+            max(intervals) if intervals else None
+        ),
+        "typical_positive_interval_seconds": typical_interval,
+        "large_gap_threshold_seconds": gap_threshold,
+        "large_gap_count": len(large_gaps),
+        "large_gap_examples_seconds": large_gaps[:20]
+    }
 
 
 def collect_symbol(client, symbol, start_epoch, end_epoch):
@@ -162,26 +224,30 @@ def collect_symbol(client, symbol, start_epoch, end_epoch):
 
             combined.extend(records)
 
-            if len(records) >= REQUEST_TICK_LIMIT:
+            if len(records) >= OBSERVED_RESPONSE_CEILING:
                 windows_at_limit += 1
 
-                error_message = (
-                    "Response reached the configured tick limit. "
-                    "This window may be truncated."
+                message = (
+                    "Response reached the previously observed "
+                    "2,000-record ceiling. Possible truncation."
                 )
 
                 errors.append({
                     "start_epoch": cursor,
                     "end_epoch": window_end,
-                    "error_type": "TickLimitReached",
-                    "error": error_message
+                    "error_type": "PossibleResponseTruncation",
+                    "error": message
                 })
 
-                window_status = "LIMIT_REACHED"
+                window_status = "POSSIBLE_CAP"
 
             else:
                 windows_succeeded += 1
                 window_status = "SUCCESS"
+
+            window_timestamps = [
+                item[0] for item in records
+            ]
 
             window_reports.append({
                 "start_epoch": cursor,
@@ -189,6 +255,26 @@ def collect_symbol(client, symbol, start_epoch, end_epoch):
                 "start_utc": iso_utc(cursor),
                 "end_utc": iso_utc(window_end),
                 "ticks_returned": len(records),
+                "first_tick_epoch": (
+                    window_timestamps[0]
+                    if window_timestamps else None
+                ),
+                "last_tick_epoch": (
+                    window_timestamps[-1]
+                    if window_timestamps else None
+                ),
+                "maximum_internal_gap_seconds": (
+                    max(
+                        (
+                            window_timestamps[i]
+                            - window_timestamps[i - 1]
+                            for i in range(
+                                1, len(window_timestamps)
+                            )
+                        ),
+                        default=None
+                    )
+                ),
                 "status": window_status
             })
 
@@ -220,14 +306,11 @@ def collect_symbol(client, symbol, start_epoch, end_epoch):
         cursor = window_end + 1
         time.sleep(REQUEST_PAUSE)
 
+    # Preserve all tick records, including multiple ticks
+    # that may legitimately share the same timestamp.
     timestamps = [item[0] for item in combined]
 
-    intervals = [
-        timestamps[i] - timestamps[i - 1]
-        for i in range(1, len(timestamps))
-    ]
-
-    interval_counts = Counter(intervals)
+    metrics = interval_metrics(timestamps)
     timestamp_counts = Counter(timestamps)
 
     duplicate_timestamp_records = sum(
@@ -273,15 +356,26 @@ def collect_symbol(client, symbol, start_epoch, end_epoch):
         else 0
     )
 
-    complete = (
+    all_windows_succeeded = (
         windows_succeeded == windows_requested
         and windows_requested > 0
         and windows_at_limit == 0
     )
 
+    no_large_gaps = (
+        metrics["large_gap_count"] == 0
+    )
+
+    if not all_windows_succeeded:
+        status = "INCOMPLETE"
+    elif not no_large_gaps:
+        status = "REVIEW_GAPS"
+    else:
+        status = "NO_CAP_NO_LARGE_GAPS"
+
     result = {
         "symbol": symbol,
-        "status": "COMPLETE" if complete else "INCOMPLETE",
+        "status": status,
         "windows_requested": windows_requested,
         "windows_succeeded": windows_succeeded,
         "windows_at_limit": windows_at_limit,
@@ -291,24 +385,31 @@ def collect_symbol(client, symbol, start_epoch, end_epoch):
         "requested_end_epoch": end_epoch,
         "requested_start_utc": iso_utc(start_epoch),
         "requested_end_utc": iso_utc(end_epoch),
-        "first_tick_epoch": timestamps[0] if timestamps else None,
-        "last_tick_epoch": timestamps[-1] if timestamps else None,
-        "first_tick_utc": iso_utc(timestamps[0]) if timestamps else None,
-        "last_tick_utc": iso_utc(timestamps[-1]) if timestamps else None,
+        "first_tick_epoch": (
+            timestamps[0] if timestamps else None
+        ),
+        "last_tick_epoch": (
+            timestamps[-1] if timestamps else None
+        ),
+        "first_tick_utc": (
+            iso_utc(timestamps[0]) if timestamps else None
+        ),
+        "last_tick_utc": (
+            iso_utc(timestamps[-1]) if timestamps else None
+        ),
         "observed_span_seconds": duration_seconds,
         "stored_tick_records": len(combined),
         "unique_timestamp_count": len(timestamp_counts),
-        "duplicate_timestamp_records": duplicate_timestamp_records,
-        "interval_counts_seconds": {
-            str(key): value
-            for key, value in sorted(interval_counts.items())
-        },
-        "minimum_interval_seconds": min(intervals) if intervals else None,
-        "maximum_interval_seconds": max(intervals) if intervals else None,
+        "duplicate_timestamp_records": (
+            duplicate_timestamp_records
+        ),
+        **metrics,
         "raw_csv_bytes": len(raw_csv),
         "compressed_csv_bytes": len(compressed_csv),
         "estimated_30_day_raw_bytes": len(raw_csv) * 30,
-        "estimated_30_day_compressed_bytes": len(compressed_csv) * 30,
+        "estimated_30_day_compressed_bytes": (
+            len(compressed_csv) * 30
+        ),
         "data_file": output_path
     }
 
@@ -329,7 +430,13 @@ def main():
         "pilot_symbols": PILOT_SYMBOLS,
         "requested_window_seconds": WINDOW_SECONDS,
         "window_chunk_seconds": WINDOW_CHUNK_SECONDS,
+        "windows_per_symbol": (
+            WINDOW_SECONDS // WINDOW_CHUNK_SECONDS
+        ),
         "request_tick_limit": REQUEST_TICK_LIMIT,
+        "observed_response_ceiling": (
+            OBSERVED_RESPONSE_CEILING
+        ),
         "authenticated": False,
         "trading_enabled": False,
         "results": [],
@@ -346,7 +453,9 @@ def main():
         start_epoch = end_epoch - WINDOW_SECONDS + 1
 
         summary["deriv_server_time"] = server_epoch
-        summary["deriv_server_time_utc"] = iso_utc(server_epoch)
+        summary["deriv_server_time_utc"] = iso_utc(
+            server_epoch
+        )
         summary["window_start_epoch"] = start_epoch
         summary["window_end_epoch"] = end_epoch
         summary["window_start_utc"] = iso_utc(start_epoch)
@@ -378,9 +487,9 @@ def main():
     finally:
         client.close()
 
-    summary["symbols_completed"] = sum(
+    summary["symbols_without_detected_gaps_or_caps"] = sum(
         1 for item in summary["results"]
-        if item["status"] == "COMPLETE"
+        if item["status"] == "NO_CAP_NO_LARGE_GAPS"
     )
 
     summary["total_tick_records"] = sum(
@@ -403,7 +512,12 @@ def main():
         "w",
         encoding="utf-8"
     ) as file:
-        json.dump(summary, file, indent=2, allow_nan=False)
+        json.dump(
+            summary,
+            file,
+            indent=2,
+            allow_nan=False
+        )
 
     fields = [
         "symbol",
@@ -415,6 +529,10 @@ def main():
         "unique_timestamp_count",
         "duplicate_timestamp_records",
         "observed_span_seconds",
+        "maximum_interval_seconds",
+        "typical_positive_interval_seconds",
+        "large_gap_threshold_seconds",
+        "large_gap_count",
         "raw_csv_bytes",
         "compressed_csv_bytes",
         "estimated_30_day_raw_bytes",
@@ -448,7 +566,11 @@ def main():
     if (
         summary.get("fatal_error")
         or summary["errors"]
-        or summary["symbols_completed"] != len(PILOT_SYMBOLS)
+        or any(
+            item["status"] == "INCOMPLETE"
+            for item in summary["results"]
+        )
+        or len(summary["results"]) != len(PILOT_SYMBOLS)
     ):
         raise SystemExit(1)
 
