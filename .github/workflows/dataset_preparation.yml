@@ -1,0 +1,57 @@
+
+name: D.A.T.E. - Dataset Preparation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: date-dataset-preparation
+  cancel-in-progress: false
+
+jobs:
+  prepare-datasets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout engine
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: engine
+
+      - name: Checkout research archive
+        uses: actions/checkout@v4
+        with:
+          ref: research-data
+          path: archive
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        working-directory: engine
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Prepare reproducible datasets
+        working-directory: engine
+        env:
+          DATE_ARCHIVE_ROOT: ../archive/data
+          DATE_PREPARED_ROOT: prepared
+        run: python -u dataset_preparer.py
+
+      - name: Upload prepared datasets and qualification reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: date-prepared-datasets
+          path: engine/prepared/
+          if-no-files-found: error
+          retention-days: 30
