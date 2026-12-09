@@ -1,0 +1,44 @@
+name: D.A.T.E. - WLDXAU Candle Diagnostics
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: date-wldxau-diagnostics
+  cancel-in-progress: false
+
+jobs:
+  diagnose-wldxau:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run isolated WLDXAU diagnostics
+        run: python -u wldxau_candle_diagnostic.py
+
+      - name: Upload WLDXAU diagnostic report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: date-wldxau-candle-diagnostic
+          path: reports/wldxau_candle_diagnostic.json
+          if-no-files-found: warn
+          retention-days: 14
