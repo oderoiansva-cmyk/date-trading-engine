@@ -1,40 +1,52 @@
 
-name: D.A.T.E. - Phase 1 and 2 Intelligence
+name: D.A.T.E. - Market Discovery and Research
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "*/30 * * * *"
 
 permissions:
   contents: read
 
+concurrency:
+  group: date-market-discovery
+  cancel-in-progress: false
+
 jobs:
-  market-intelligence:
+  market-discovery:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
 
     steps:
-      - name: Check out repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: "pip"
 
       - name: Install dependencies
-        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
 
-      - name: Run market discovery scanner
+      - name: Run market scanner
         run: python -u market_scanner.py
 
       - name: Run intelligence engine
         run: python -u intelligence_engine.py
 
-      - name: Upload Phase 2 reports
-        if: always()
+      - name: Run Phase 3 historical validation
+        run: python -u phase3_validation.py
+
+      - name: Upload Phase 3 research reports
         uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: date-phase2-intelligence-report
+          name: date-phase3-research-report
           path: reports/
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 14
