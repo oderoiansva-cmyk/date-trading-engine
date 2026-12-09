@@ -1,3 +1,4 @@
+
 import csv
 import glob
 import json
@@ -5,6 +6,7 @@ import math
 import os
 import re
 import time
+from collections import Counter
 from datetime import datetime, timezone
 
 import websocket
@@ -17,6 +19,8 @@ MAX_CANDLES_PER_SYMBOL = 1500
 REQUEST_TIMEOUT = 30
 REQUEST_PAUSE = 0.35
 MAX_SYMBOLS = 60
+DIAGNOSTIC_SYMBOL = "WLDXAU"
+MAX_IRREGULAR_EXAMPLES = 30
 
 
 def log(message):
@@ -121,6 +125,119 @@ def latest_archived_epoch(symbol):
     return latest
 
 
+def inspect_timestamp_sequence(candles, symbol):
+    if not isinstance(candles, list):
+        raise ValueError(
+            f"{symbol}: candle response is not a list."
+        )
+
+    epochs = []
+    malformed = []
+
+    for index, candle in enumerate(candles):
+        try:
+            epochs.append(int(candle["epoch"]))
+        except (KeyError, TypeError, ValueError):
+            malformed.append({
+                "response_index": index,
+                "candle": candle
+            })
+            epochs.append(None)
+
+    intervals = []
+    irregular = []
+    interval_counts = Counter()
+    duplicate_count = 0
+    backward_count = 0
+    non_multiple_count = 0
+
+    previous_epoch = None
+    previous_index = None
+
+    for index, epoch in enumerate(epochs):
+        if epoch is None:
+            continue
+
+        if previous_epoch is not None:
+            difference = epoch - previous_epoch
+            interval_counts[str(difference)] += 1
+
+            item = {
+                "previous_response_index": previous_index,
+                "response_index": index,
+                "previous_epoch": previous_epoch,
+                "current_epoch": epoch,
+                "difference_seconds": difference
+            }
+
+            intervals.append(difference)
+
+            if difference == 0:
+                duplicate_count += 1
+
+            if difference < 0:
+                backward_count += 1
+
+            if difference <= 0 or difference % GRANULARITY != 0:
+                non_multiple_count += 1
+
+                if len(irregular) < MAX_IRREGULAR_EXAMPLES:
+                    irregular.append(item)
+
+        previous_epoch = epoch
+        previous_index = index
+
+    positive_intervals = [
+        value for value in intervals if value > 0
+    ]
+
+    diagnostic = {
+        "symbol": symbol,
+        "response_candle_count": len(candles),
+        "valid_epoch_count": sum(
+            value is not None for value in epochs
+        ),
+        "malformed_epoch_count": len(malformed),
+        "interval_count": len(intervals),
+        "interval_frequency_seconds": dict(
+            sorted(
+                interval_counts.items(),
+                key=lambda item: int(item[0])
+            )
+        ),
+        "expected_interval_seconds": GRANULARITY,
+        "expected_60_second_interval_count": interval_counts.get(
+            str(GRANULARITY), 0
+        ),
+        "irregular_interval_count": non_multiple_count,
+        "duplicate_timestamp_count": duplicate_count,
+        "backward_timestamp_count": backward_count,
+        "minimum_positive_interval_seconds": (
+            min(positive_intervals)
+            if positive_intervals else None
+        ),
+        "maximum_positive_interval_seconds": (
+            max(positive_intervals)
+            if positive_intervals else None
+        ),
+        "first_response_epoch": next(
+            (value for value in epochs if value is not None),
+            None
+        ),
+        "last_response_epoch": next(
+            (
+                value for value in reversed(epochs)
+                if value is not None
+            ),
+            None
+        ),
+        "irregular_interval_examples": irregular,
+        "malformed_epoch_examples": malformed[:10]
+    }
+
+    return diagnostic
+
+
 def validate_candles(candles, symbol):
     if not isinstance(candles, list):
         raise ValueError(
@@ -129,8 +246,6 @@ def validate_candles(candles, symbol):
 
     validated = []
     previous = None
-    first_epoch = None
-    last_seen_epoch = None
 
     for index, candle in enumerate(candles):
         epoch = int(candle["epoch"])
@@ -146,11 +261,6 @@ def validate_candles(candles, symbol):
                 f"at response index {index}."
             )
 
-        if first_epoch is None:
-            first_epoch = epoch
-
-        # Preserve instrument-specific timestamp offsets.
-        # Require strictly increasing intervals divisible by 60.
         if previous is not None:
             difference = epoch - previous["epoch"]
 
@@ -171,16 +281,11 @@ def validate_candles(candles, symbol):
                     ),
                     "difference_remainder_seconds": (
                         difference % GRANULARITY
-                    ),
-                    "response_candle_count": len(candles),
-                    "first_response_epoch": first_epoch,
-                    "last_response_epoch": epoch,
-                    "previous_candle": previous["raw"],
-                    "current_candle": candle
+                    )
                 }
 
                 raise ValueError(
-                    "CANDLE TIMESTAMP DIAGNOSTIC: "
+                    "CANDLE TIMESTAMP VALIDATION: "
                     + json.dumps(diagnostic, sort_keys=True)
                 )
 
@@ -215,11 +320,7 @@ def validate_candles(candles, symbol):
             **values
         })
 
-        previous = {
-            "epoch": epoch,
-            "raw": candle
-        }
-        last_seen_epoch = epoch
+        previous = {"epoch": epoch}
 
     return validated
 
@@ -299,6 +400,7 @@ def main():
         "candles_returned": 0,
         "candles_written": 0,
         "symbols_with_new_candles": 0,
+        "timestamp_diagnostics": [],
         "errors": []
     }
 
@@ -377,6 +479,22 @@ def main():
                 response = client.request(request)
                 raw_candles = response.get("candles", [])
 
+                if symbol == DIAGNOSTIC_SYMBOL:
+                    diagnostic = inspect_timestamp_sequence(
+                        raw_candles, symbol
+                    )
+
+                    summary["timestamp_diagnostics"].append(
+                        diagnostic
+                    )
+
+                    log(
+                        "FULL TIMESTAMP SEQUENCE DIAGNOSTIC: "
+                        + json.dumps(
+                            diagnostic, sort_keys=True
+                        )
+                    )
+
                 try:
                     candles = validate_candles(
                         raw_candles, symbol
@@ -404,7 +522,7 @@ def main():
                         f"{symbol}: VALIDATION ERROR"
                     )
                     log(
-                        "DIAGNOSTIC DETAIL: "
+                        "VALIDATION DETAIL: "
                         + json.dumps(detail, sort_keys=True)
                     )
 
