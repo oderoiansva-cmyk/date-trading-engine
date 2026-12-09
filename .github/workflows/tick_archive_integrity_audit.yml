@@ -1,0 +1,54 @@
+
+name: D.A.T.E. - Tick Archive Integrity Audit
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 */6 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: date-tick-archive-integrity-audit
+  cancel-in-progress: false
+
+jobs:
+  audit-tick-archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout engine
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: engine
+
+      - name: Checkout research archive
+        uses: actions/checkout@v4
+        with:
+          ref: research-data
+          path: archive
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run read-only tick archive integrity audit
+        working-directory: engine
+        env:
+          DATE_TICK_ARCHIVE_ROOT: ../archive/tick_data
+        run: python -u tick_archive_integrity_audit.py
+
+      - name: Upload integrity audit reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: date-tick-archive-integrity-report
+          path: |
+            engine/reports/tick_archive_integrity_latest.json
+            engine/reports/tick_archive_integrity_symbols_latest.csv
+          if-no-files-found: warn
+          retention-days: 30
