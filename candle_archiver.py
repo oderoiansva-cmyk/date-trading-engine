@@ -1,4 +1,3 @@
-
 import csv
 import glob
 import json
@@ -122,14 +121,18 @@ def latest_archived_epoch(symbol):
     return latest
 
 
-def validate_candles(candles):
+def validate_candles(candles, symbol):
     if not isinstance(candles, list):
-        raise ValueError("Candle response is not a list.")
+        raise ValueError(
+            f"{symbol}: candle response is not a list."
+        )
 
     validated = []
     previous = None
+    first_epoch = None
+    last_seen_epoch = None
 
-    for candle in candles:
+    for index, candle in enumerate(candles):
         epoch = int(candle["epoch"])
 
         values = {
@@ -139,22 +142,46 @@ def validate_candles(candles):
 
         if epoch <= 0:
             raise ValueError(
-                f"Invalid candle epoch: {epoch}"
+                f"{symbol}: invalid candle epoch {epoch} "
+                f"at response index {index}."
             )
 
-        # Candle timestamps may have an instrument-specific
-        # offset. Require consistent 60-second spacing instead
-        # of requiring epoch % 60 == 0.
+        if first_epoch is None:
+            first_epoch = epoch
+
+        # Preserve instrument-specific timestamp offsets.
+        # Require strictly increasing intervals divisible by 60.
         if previous is not None:
-            difference = epoch - previous
+            difference = epoch - previous["epoch"]
 
             if (
                 difference <= 0
                 or difference % GRANULARITY != 0
             ):
+                diagnostic = {
+                    "symbol": symbol,
+                    "failure": "timestamp_interval_validation",
+                    "response_index": index,
+                    "previous_response_index": index - 1,
+                    "previous_epoch": previous["epoch"],
+                    "current_epoch": epoch,
+                    "difference_seconds": difference,
+                    "required_interval": (
+                        "positive multiple of 60 seconds"
+                    ),
+                    "difference_remainder_seconds": (
+                        difference % GRANULARITY
+                    ),
+                    "response_candle_count": len(candles),
+                    "first_response_epoch": first_epoch,
+                    "last_response_epoch": epoch,
+                    "previous_candle": previous["raw"],
+                    "current_candle": candle
+                }
+
                 raise ValueError(
-                    "Candle timestamps are not strictly "
-                    "increasing in valid 60-second intervals."
+                    "CANDLE TIMESTAMP DIAGNOSTIC: "
+                    + json.dumps(diagnostic, sort_keys=True)
                 )
 
         if not all(
@@ -162,7 +189,7 @@ def validate_candles(candles):
             for value in values.values()
         ):
             raise ValueError(
-                f"Invalid OHLC price at epoch {epoch}"
+                f"{symbol}: invalid OHLC price at epoch {epoch}"
             )
 
         if values["high"] < max(
@@ -171,7 +198,7 @@ def validate_candles(candles):
             values["low"]
         ):
             raise ValueError(
-                f"Invalid high at epoch {epoch}"
+                f"{symbol}: invalid high at epoch {epoch}"
             )
 
         if values["low"] > min(
@@ -180,7 +207,7 @@ def validate_candles(candles):
             values["high"]
         ):
             raise ValueError(
-                f"Invalid low at epoch {epoch}"
+                f"{symbol}: invalid low at epoch {epoch}"
             )
 
         validated.append({
@@ -188,7 +215,11 @@ def validate_candles(candles):
             **values
         })
 
-        previous = epoch
+        previous = {
+            "epoch": epoch,
+            "raw": candle
+        }
+        last_seen_epoch = epoch
 
     return validated
 
@@ -344,13 +375,42 @@ def main():
                     )
 
                 response = client.request(request)
+                raw_candles = response.get("candles", [])
 
-                candles = validate_candles(
-                    response.get("candles", [])
-                )
+                try:
+                    candles = validate_candles(
+                        raw_candles, symbol
+                    )
+                except Exception as validation_error:
+                    detail = {
+                        "symbol": symbol,
+                        "error_type": type(
+                            validation_error
+                        ).__name__,
+                        "error": str(validation_error),
+                        "last_archived_epoch": last_epoch,
+                        "request_start_epoch": request.get(
+                            "start"
+                        ),
+                        "raw_candles_returned": len(
+                            raw_candles
+                        )
+                    }
 
-                # A candle is closed only when its complete
-                # duration has elapsed according to Deriv time.
+                    summary["errors"].append(detail)
+
+                    log(
+                        f"[{index}/{len(candidates)}] "
+                        f"{symbol}: VALIDATION ERROR"
+                    )
+                    log(
+                        "DIAGNOSTIC DETAIL: "
+                        + json.dumps(detail, sort_keys=True)
+                    )
+
+                    time.sleep(REQUEST_PAUSE)
+                    continue
+
                 eligible = [
                     candle for candle in candles
                     if (
@@ -385,10 +445,13 @@ def main():
                 )
 
             except Exception as error:
-                summary["errors"].append({
+                detail = {
                     "symbol": symbol,
+                    "error_type": type(error).__name__,
                     "error": str(error)
-                })
+                }
+
+                summary["errors"].append(detail)
 
                 log(
                     f"[{index}/{len(candidates)}] "
