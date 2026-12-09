@@ -1,0 +1,69 @@
+
+name: D.A.T.E. - Tick Dataset Qualification
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "47 */6 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: date-tick-dataset-qualification
+  cancel-in-progress: false
+
+jobs:
+  qualify-tick-datasets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout engine
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: engine
+
+      - name: Checkout research archive
+        uses: actions/checkout@v4
+        with:
+          ref: research-data
+          path: archive
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run tick archive integrity audit
+        working-directory: engine
+        env:
+          DATE_TICK_ARCHIVE_ROOT: ../archive/tick_data
+        run: python -u tick_archive_integrity_audit.py
+
+      - name: Run tick dataset coverage audit
+        working-directory: engine
+        env:
+          DATE_TICK_ARCHIVE_ROOT: ../archive/tick_data
+        run: python -u tick_dataset_coverage_audit.py
+
+      - name: Run tick dataset qualification gate
+        working-directory: engine
+        run: python -u tick_dataset_qualification.py
+
+      - name: Upload qualification and supporting reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: date-tick-dataset-qualification-report
+          path: |
+            engine/reports/tick_dataset_qualification_latest.json
+            engine/reports/tick_dataset_qualification_symbols_latest.csv
+            engine/reports/tick_archive_integrity_latest.json
+            engine/reports/tick_archive_integrity_symbols_latest.csv
+            engine/reports/tick_dataset_coverage_latest.json
+            engine/reports/tick_dataset_coverage_symbols_latest.csv
+            engine/reports/tick_dataset_daily_counts_latest.csv
+          if-no-files-found: warn
+          retention-days: 30
