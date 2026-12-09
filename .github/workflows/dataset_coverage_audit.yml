@@ -1,0 +1,54 @@
+
+name: D.A.T.E. - Dataset Coverage Audit
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "37 */6 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: date-dataset-coverage-audit
+  cancel-in-progress: false
+
+jobs:
+  audit-dataset-coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout engine
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: engine
+
+      - name: Checkout research archive
+        uses: actions/checkout@v4
+        with:
+          ref: research-data
+          path: archive
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run historical dataset coverage audit
+        working-directory: engine
+        env:
+          DATE_ARCHIVE_ROOT: ../archive/data
+        run: python -u dataset_coverage_audit.py
+
+      - name: Upload dataset coverage reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: date-dataset-coverage-report
+          path: |
+            engine/reports/dataset_coverage_latest.json
+            engine/reports/dataset_coverage_symbols_latest.csv
+          if-no-files-found: warn
+          retention-days: 30
