@@ -14,7 +14,18 @@ import websocket
 
 WS_URL = "wss://api.derivws.com/trading/v1/options/ws/public"
 
-PILOT_SYMBOLS = ["1HZ25V", "R_25"]
+PILOT_SYMBOLS = [
+    "1HZ25V",
+    "1HZ50V",
+    "1HZ75V",
+    "1HZ90V",
+    "BOOM300N",
+    "JD100",
+    "JD75",
+    "RDBEAR",
+    "R_25",
+    "R_50"
+]
 
 WINDOW_SECONDS = 24 * 60 * 60
 WINDOW_CHUNK_SECONDS = 15 * 60
