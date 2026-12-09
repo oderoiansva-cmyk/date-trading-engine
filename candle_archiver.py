@@ -13,18 +13,28 @@ import websocket
 
 WS_URL = "wss://api.derivws.com/trading/v1/options/ws/public"
 ARCHIVE_ROOT = os.environ.get("DATE_ARCHIVE_ROOT", "data")
+
 GRANULARITY = 60
 INITIAL_CANDLE_COUNT = 1500
 MAX_CANDLES_PER_SYMBOL = 1500
 REQUEST_TIMEOUT = 30
 REQUEST_PAUSE = 0.35
 MAX_SYMBOLS = 60
+
 DIAGNOSTIC_SYMBOL = "WLDXAU"
 MAX_IRREGULAR_EXAMPLES = 30
 
 
 def log(message):
     print(message, flush=True)
+
+
+def iso_utc(epoch):
+    if epoch is None:
+        return None
+    return datetime.fromtimestamp(
+        int(epoch), timezone.utc
+    ).isoformat()
 
 
 class DerivClient:
@@ -40,12 +50,16 @@ class DerivClient:
     def close(self):
         if self.ws:
             self.ws.close()
+            self.ws = None
 
     def request(self, payload):
         self.req_id += 1
         request_id = self.req_id
-        payload["req_id"] = request_id
-        self.ws.send(json.dumps(payload))
+
+        request = dict(payload)
+        request["req_id"] = request_id
+
+        self.ws.send(json.dumps(request))
         deadline = time.time() + REQUEST_TIMEOUT
 
         while time.time() < deadline:
@@ -125,6 +139,68 @@ def latest_archived_epoch(symbol):
     return latest
 
 
+def build_candle_request(symbol, last_epoch, server_epoch):
+    """
+    Preserve the existing request method for every instrument
+    except WLDXAU.
+
+    WLDXAU uses explicit historical start/end boundaries.
+    Requests are limited to at most 1,500 minutes per run.
+    """
+
+    if symbol != DIAGNOSTIC_SYMBOL:
+        request = {
+            "ticks_history": symbol,
+            "style": "candles",
+            "granularity": GRANULARITY,
+            "end": "latest",
+            "count": (
+                MAX_CANDLES_PER_SYMBOL
+                if last_epoch is not None
+                else INITIAL_CANDLE_COUNT
+            )
+        }
+
+        if last_epoch is not None:
+            request["start"] = last_epoch + GRANULARITY
+
+        return request
+
+    # Use complete minute boundaries for WLDXAU.
+    end_epoch = (
+        server_epoch // GRANULARITY
+    ) * GRANULARITY
+
+    if last_epoch is None:
+        # First WLDXAU collection: last 1,500 minutes.
+        start_epoch = (
+            end_epoch
+            - INITIAL_CANDLE_COUNT * GRANULARITY
+        )
+    else:
+        # Incremental WLDXAU collection.
+        start_epoch = last_epoch + GRANULARITY
+
+    if start_epoch >= end_epoch:
+        return None
+
+    # Limit each request to at most 1,500 minutes.
+    maximum_end = (
+        start_epoch
+        + MAX_CANDLES_PER_SYMBOL * GRANULARITY
+    )
+
+    end_epoch = min(end_epoch, maximum_end)
+
+    return {
+        "ticks_history": symbol,
+        "style": "candles",
+        "granularity": GRANULARITY,
+        "start": start_epoch,
+        "end": end_epoch
+    }
+
+
 def inspect_timestamp_sequence(candles, symbol):
     if not isinstance(candles, list):
         raise ValueError(
@@ -147,6 +223,7 @@ def inspect_timestamp_sequence(candles, symbol):
     intervals = []
     irregular = []
     interval_counts = Counter()
+
     duplicate_count = 0
     backward_count = 0
     non_multiple_count = 0
@@ -162,16 +239,17 @@ def inspect_timestamp_sequence(candles, symbol):
         if previous_epoch is not None:
             difference = epoch - previous_epoch
             interval_counts[str(difference)] += 1
+            intervals.append(difference)
 
             item = {
                 "previous_response_index": previous_index,
                 "response_index": index,
                 "previous_epoch": previous_epoch,
                 "current_epoch": epoch,
+                "previous_time_utc": iso_utc(previous_epoch),
+                "current_time_utc": iso_utc(epoch),
                 "difference_seconds": difference
             }
-
-            intervals.append(difference)
 
             if difference == 0:
                 duplicate_count += 1
@@ -217,7 +295,7 @@ def inspect_timestamp_sequence(candles, symbol):
         for index in range(min(2, len(candles)))
     ]
 
-    diagnostic = {
+    return {
         "symbol": symbol,
         "response_candle_count": len(candles),
         "valid_epoch_count": sum(
@@ -232,8 +310,8 @@ def inspect_timestamp_sequence(candles, symbol):
             )
         ),
         "expected_interval_seconds": GRANULARITY,
-        "expected_60_second_interval_count": interval_counts.get(
-            str(GRANULARITY), 0
+        "expected_60_second_interval_count": (
+            interval_counts.get(str(GRANULARITY), 0)
         ),
         "irregular_interval_count": non_multiple_count,
         "duplicate_timestamp_count": duplicate_count,
@@ -250,9 +328,24 @@ def inspect_timestamp_sequence(candles, symbol):
             (value for value in epochs if value is not None),
             None
         ),
+        "first_response_time_utc": next(
+            (
+                iso_utc(value)
+                for value in epochs if value is not None
+            ),
+            None
+        ),
         "last_response_epoch": next(
             (
                 value for value in reversed(epochs)
+                if value is not None
+            ),
+            None
+        ),
+        "last_response_time_utc": next(
+            (
+                iso_utc(value)
+                for value in reversed(epochs)
                 if value is not None
             ),
             None
@@ -263,8 +356,6 @@ def inspect_timestamp_sequence(candles, symbol):
         "long_gap_examples": long_gap_examples[:10],
         "malformed_epoch_examples": malformed[:10]
     }
-
-    return diagnostic
 
 
 def validate_candles(candles, symbol):
@@ -370,10 +461,7 @@ def append_candles(symbol, candles):
     written = 0
 
     for month, month_candles in sorted(grouped.items()):
-        directory = os.path.join(
-            ARCHIVE_ROOT, month
-        )
-
+        directory = os.path.join(ARCHIVE_ROOT, month)
         os.makedirs(directory, exist_ok=True)
 
         path = os.path.join(
@@ -391,11 +479,7 @@ def append_candles(symbol, candles):
             writer = csv.DictWriter(
                 file,
                 fieldnames=[
-                    "epoch",
-                    "open",
-                    "high",
-                    "low",
-                    "close"
+                    "epoch", "open", "high", "low", "close"
                 ]
             )
 
@@ -424,6 +508,13 @@ def main():
         "granularity_seconds": GRANULARITY,
         "authenticated": False,
         "trading_enabled": False,
+        "wldxau_request_method": (
+            "explicit historical start/end boundaries"
+        ),
+        "wldxau_max_candles_per_request": (
+            MAX_CANDLES_PER_SYMBOL
+        ),
+        "wldxau_validation_changed": False,
         "symbols_discovered": 0,
         "symbols_processed": 0,
         "candles_returned": 0,
@@ -444,6 +535,9 @@ def main():
         server_epoch = int(time_response["time"])
 
         summary["deriv_server_time"] = server_epoch
+        summary["deriv_server_time_utc"] = iso_utc(
+            server_epoch
+        )
 
         active_response = client.request(
             {"active_symbols": "full"}
@@ -471,7 +565,6 @@ def main():
                 candidates.append(symbol)
 
         candidates = candidates[:MAX_SYMBOLS]
-
         summary["symbols_discovered"] = len(candidates)
 
         log(f"Deriv server time: {server_epoch}")
@@ -484,26 +577,22 @@ def main():
             candidates, start=1
         ):
             try:
-                last_epoch = latest_archived_epoch(
-                    symbol
+                last_epoch = latest_archived_epoch(symbol)
+
+                request = build_candle_request(
+                    symbol,
+                    last_epoch,
+                    server_epoch
                 )
 
-                request = {
-                    "ticks_history": symbol,
-                    "style": "candles",
-                    "granularity": GRANULARITY,
-                    "end": "latest",
-                    "count": (
-                        MAX_CANDLES_PER_SYMBOL
-                        if last_epoch is not None
-                        else INITIAL_CANDLE_COUNT
+                if request is None:
+                    log(
+                        f"[{index}/{len(candidates)}] "
+                        f"{symbol}: no new historical range."
                     )
-                }
-
-                if last_epoch is not None:
-                    request["start"] = (
-                        last_epoch + GRANULARITY
-                    )
+                    summary["symbols_processed"] += 1
+                    time.sleep(REQUEST_PAUSE)
+                    continue
 
                 response = client.request(request)
                 raw_candles = response.get("candles", [])
@@ -512,6 +601,9 @@ def main():
                     diagnostic = inspect_timestamp_sequence(
                         raw_candles, symbol
                     )
+
+                    diagnostic["request"] = request
+                    diagnostic["last_archived_epoch"] = last_epoch
 
                     summary["timestamp_diagnostics"].append(
                         diagnostic
@@ -528,6 +620,7 @@ def main():
                     candles = validate_candles(
                         raw_candles, symbol
                     )
+
                 except Exception as validation_error:
                     detail = {
                         "symbol": symbol,
@@ -536,12 +629,8 @@ def main():
                         ).__name__,
                         "error": str(validation_error),
                         "last_archived_epoch": last_epoch,
-                        "request_start_epoch": request.get(
-                            "start"
-                        ),
-                        "raw_candles_returned": len(
-                            raw_candles
-                        )
+                        "request": request,
+                        "raw_candles_returned": len(raw_candles)
                     }
 
                     summary["errors"].append(detail)
@@ -575,9 +664,7 @@ def main():
                 )
 
                 summary["symbols_processed"] += 1
-                summary["candles_returned"] += len(
-                    candles
-                )
+                summary["candles_returned"] += len(candles)
                 summary["candles_written"] += written
 
                 if written:
@@ -610,9 +697,7 @@ def main():
     finally:
         client.close()
 
-    report_path = (
-        "reports/candle_archive_latest.json"
-    )
+    report_path = "reports/candle_archive_latest.json"
 
     with open(
         report_path, "w", encoding="utf-8"
