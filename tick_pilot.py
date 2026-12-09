@@ -17,11 +17,9 @@ WS_URL = "wss://api.derivws.com/trading/v1/options/ws/public"
 PILOT_SYMBOLS = ["1HZ25V", "R_25"]
 
 WINDOW_SECONDS = 24 * 60 * 60
-BATCH_SIZE = 2000
-MAX_PAGES_PER_SYMBOL = 250
-
+WINDOW_CHUNK_SECONDS = 60 * 60
 REQUEST_TIMEOUT = 30
-REQUEST_PAUSE = 0.4
+REQUEST_PAUSE = 0.25
 
 
 def log(message):
@@ -83,29 +81,19 @@ class DerivClient:
         )
 
 
-def find_overlap(older, newer):
-    maximum = min(len(older), len(newer))
-
-    for size in range(maximum, 0, -1):
-        if older[-size:] == newer[:size]:
-            return size
-
-    return 0
-
-
-def validate_page(prices, times, symbol, start_epoch, end_epoch):
+def validate_window(prices, times, symbol, start_epoch, end_epoch):
     if len(prices) != len(times):
         raise ValueError(
             f"{symbol}: price/time arrays are misaligned."
         )
 
-    page = []
+    records = []
 
     for timestamp, price in zip(times, prices):
         timestamp = int(timestamp)
         price = float(price)
 
-        if timestamp < start_epoch or timestamp > end_epoch:
+        if not start_epoch <= timestamp <= end_epoch:
             raise ValueError(
                 f"{symbol}: timestamp outside requested window: "
                 f"{timestamp}"
@@ -116,130 +104,109 @@ def validate_page(prices, times, symbol, start_epoch, end_epoch):
                 f"{symbol}: invalid tick price at {timestamp}."
             )
 
-        page.append((timestamp, price))
+        records.append((timestamp, price))
 
     if any(
-        page[i][0] > page[i + 1][0]
-        for i in range(len(page) - 1)
+        records[i][0] > records[i + 1][0]
+        for i in range(len(records) - 1)
     ):
         raise ValueError(
             f"{symbol}: timestamps are not chronological."
         )
 
-    return page
+    return records
 
 
 def collect_symbol(client, symbol, start_epoch, end_epoch):
     combined = []
-    cursor = end_epoch
+    window_reports = []
+    errors = []
 
-    pages_fetched = 0
-    api_ticks_received = 0
-    overlap_ticks_removed = 0
+    cursor = start_epoch
+    windows_requested = 0
+    windows_succeeded = 0
 
-    window_complete = False
-    completion_reason = None
-    pagination_error = None
+    while cursor <= end_epoch:
+        window_end = min(
+            cursor + WINDOW_CHUNK_SECONDS - 1,
+            end_epoch
+        )
 
-    while pages_fetched < MAX_PAGES_PER_SYMBOL:
         request = {
             "ticks_history": symbol,
-            "start": start_epoch,
-            "end": str(cursor),
-            "count": BATCH_SIZE,
+            "start": cursor,
+            "end": str(window_end),
             "style": "ticks"
         }
 
-        response = client.request(request)
+        windows_requested += 1
 
-        history = response.get("history", {})
-        prices = history.get("prices", [])
-        times = history.get("times", [])
+        try:
+            response = client.request(request)
 
-        pages_fetched += 1
-        api_ticks_received += len(prices)
+            history = response.get("history", {})
+            prices = history.get("prices", [])
+            times = history.get("times", [])
 
-        page = validate_page(
-            prices,
-            times,
-            symbol,
-            start_epoch,
-            cursor
-        )
-
-        if not page:
-            window_complete = True
-            completion_reason = "No more ticks returned in requested window."
-            break
-
-        if not combined:
-            combined = page
-        else:
-            overlap = find_overlap(page, combined)
-
-            if overlap:
-                overlap_ticks_removed += overlap
-                new_records = page[:-overlap]
-            else:
-                new_records = page
-
-            if not new_records:
-                pagination_error = (
-                    "Pagination did not move to older records. "
-                    "Collection stopped rather than risk losing ticks."
-                )
-                break
-
-            if new_records[-1][0] >= combined[0][0]:
-                pagination_error = (
-                    "Older page did not move backwards in time. "
-                    "Collection stopped to protect data integrity."
-                )
-                break
-
-            combined = new_records + combined
-
-        oldest_epoch = page[0][0]
-
-        log(
-            f"{symbol}: page {pages_fetched} | "
-            f"{len(page)} received | "
-            f"{len(combined)} accumulated"
-        )
-
-        if oldest_epoch <= start_epoch:
-            window_complete = True
-            completion_reason = "Requested start boundary reached."
-            break
-
-        if len(page) < BATCH_SIZE:
-            window_complete = True
-            completion_reason = (
-                "API returned fewer than the requested page limit."
+            records = validate_window(
+                prices,
+                times,
+                symbol,
+                cursor,
+                window_end
             )
-            break
 
-        cursor = oldest_epoch
+            combined.extend(records)
+            windows_succeeded += 1
+
+            window_reports.append({
+                "start_epoch": cursor,
+                "end_epoch": window_end,
+                "start_utc": iso_utc(cursor),
+                "end_utc": iso_utc(window_end),
+                "ticks_returned": len(records),
+                "status": "SUCCESS"
+            })
+
+            log(
+                f"{symbol}: window {windows_requested} | "
+                f"{iso_utc(cursor)} to {iso_utc(window_end)} | "
+                f"{len(records)} ticks"
+            )
+
+        except Exception as error:
+            errors.append({
+                "start_epoch": cursor,
+                "end_epoch": window_end,
+                "error_type": type(error).__name__,
+                "error": str(error)
+            })
+
+            window_reports.append({
+                "start_epoch": cursor,
+                "end_epoch": window_end,
+                "start_utc": iso_utc(cursor),
+                "end_utc": iso_utc(window_end),
+                "ticks_returned": None,
+                "status": "FAILED"
+            })
+
+            log(
+                f"{symbol}: window failed: {error}"
+            )
+
+        cursor = window_end + 1
         time.sleep(REQUEST_PAUSE)
 
-    if (
-        not window_complete
-        and pagination_error is None
-        and pages_fetched >= MAX_PAGES_PER_SYMBOL
-    ):
-        pagination_error = "Maximum page limit reached."
-
     timestamps = [item[0] for item in combined]
-    prices = [item[1] for item in combined]
-
     intervals = [
         timestamps[i] - timestamps[i - 1]
         for i in range(1, len(timestamps))
     ]
 
     interval_counts = Counter(intervals)
-
     timestamp_counts = Counter(timestamps)
+
     duplicate_timestamp_records = sum(
         count - 1
         for count in timestamp_counts.values()
@@ -258,6 +225,7 @@ def collect_symbol(client, symbol, start_epoch, end_epoch):
         writer.writerow([timestamp, repr(price)])
 
     raw_csv = csv_buffer.getvalue().encode("utf-8")
+
     compressed_csv = gzip.compress(
         raw_csv,
         compresslevel=9,
@@ -282,16 +250,18 @@ def collect_symbol(client, symbol, start_epoch, end_epoch):
         else 0
     )
 
+    complete = (
+        windows_succeeded == windows_requested
+        and windows_requested > 0
+    )
+
     result = {
         "symbol": symbol,
-        "status": (
-            "COMPLETE"
-            if window_complete and pagination_error is None
-            else "INCOMPLETE"
-        ),
-        "window_complete": window_complete,
-        "completion_reason": completion_reason,
-        "pagination_error": pagination_error,
+        "status": "COMPLETE" if complete else "INCOMPLETE",
+        "windows_requested": windows_requested,
+        "windows_succeeded": windows_succeeded,
+        "window_errors": errors,
+        "window_reports": window_reports,
         "requested_start_epoch": start_epoch,
         "requested_end_epoch": end_epoch,
         "requested_start_utc": iso_utc(start_epoch),
@@ -301,9 +271,6 @@ def collect_symbol(client, symbol, start_epoch, end_epoch):
         "first_tick_utc": iso_utc(timestamps[0]) if timestamps else None,
         "last_tick_utc": iso_utc(timestamps[-1]) if timestamps else None,
         "observed_span_seconds": duration_seconds,
-        "pages_fetched": pages_fetched,
-        "api_ticks_received": api_ticks_received,
-        "overlap_ticks_removed": overlap_ticks_removed,
         "stored_tick_records": len(combined),
         "unique_timestamp_count": len(timestamp_counts),
         "duplicate_timestamp_records": duplicate_timestamp_records,
@@ -336,7 +303,7 @@ def main():
         ).isoformat(),
         "pilot_symbols": PILOT_SYMBOLS,
         "requested_window_seconds": WINDOW_SECONDS,
-        "batch_size": BATCH_SIZE,
+        "window_chunk_seconds": WINDOW_CHUNK_SECONDS,
         "authenticated": False,
         "trading_enabled": False,
         "results": [],
@@ -349,8 +316,9 @@ def main():
         time_response = client.request({"time": 1})
         server_epoch = int(time_response["time"])
 
-        end_epoch = server_epoch
-        start_epoch = end_epoch - WINDOW_SECONDS
+        # Use the last fully elapsed second.
+        end_epoch = server_epoch - 1
+        start_epoch = end_epoch - WINDOW_SECONDS + 1
 
         summary["deriv_server_time"] = server_epoch
         summary["deriv_server_time_utc"] = iso_utc(server_epoch)
@@ -360,7 +328,7 @@ def main():
         summary["window_end_utc"] = iso_utc(end_epoch)
 
         for symbol in PILOT_SYMBOLS:
-            log(f"Starting 24-hour history collection: {symbol}")
+            log(f"Starting historical tick pilot: {symbol}")
 
             try:
                 result = collect_symbol(
@@ -371,13 +339,6 @@ def main():
                 )
 
                 summary["results"].append(result)
-
-                log(
-                    f"{symbol}: {result['status']} | "
-                    f"Ticks: {result['stored_tick_records']} | "
-                    f"Compressed bytes: "
-                    f"{result['compressed_csv_bytes']}"
-                )
 
             except Exception as error:
                 summary["errors"].append({
@@ -422,12 +383,12 @@ def main():
     fields = [
         "symbol",
         "status",
-        "window_complete",
+        "windows_requested",
+        "windows_succeeded",
         "stored_tick_records",
         "unique_timestamp_count",
         "duplicate_timestamp_records",
         "observed_span_seconds",
-        "pages_fetched",
         "raw_csv_bytes",
         "compressed_csv_bytes",
         "estimated_30_day_raw_bytes",
