@@ -18,6 +18,8 @@ PILOT_SYMBOLS = ["1HZ25V", "R_25"]
 
 WINDOW_SECONDS = 24 * 60 * 60
 WINDOW_CHUNK_SECONDS = 60 * 60
+REQUEST_TICK_LIMIT = 5000
+
 REQUEST_TIMEOUT = 30
 REQUEST_PAUSE = 0.25
 
@@ -125,6 +127,7 @@ def collect_symbol(client, symbol, start_epoch, end_epoch):
     cursor = start_epoch
     windows_requested = 0
     windows_succeeded = 0
+    windows_at_limit = 0
 
     while cursor <= end_epoch:
         window_end = min(
@@ -136,6 +139,7 @@ def collect_symbol(client, symbol, start_epoch, end_epoch):
             "ticks_history": symbol,
             "start": cursor,
             "end": str(window_end),
+            "count": REQUEST_TICK_LIMIT,
             "style": "ticks"
         }
 
@@ -157,7 +161,27 @@ def collect_symbol(client, symbol, start_epoch, end_epoch):
             )
 
             combined.extend(records)
-            windows_succeeded += 1
+
+            if len(records) >= REQUEST_TICK_LIMIT:
+                windows_at_limit += 1
+
+                error_message = (
+                    "Response reached the configured tick limit. "
+                    "This window may be truncated."
+                )
+
+                errors.append({
+                    "start_epoch": cursor,
+                    "end_epoch": window_end,
+                    "error_type": "TickLimitReached",
+                    "error": error_message
+                })
+
+                window_status = "LIMIT_REACHED"
+
+            else:
+                windows_succeeded += 1
+                window_status = "SUCCESS"
 
             window_reports.append({
                 "start_epoch": cursor,
@@ -165,13 +189,13 @@ def collect_symbol(client, symbol, start_epoch, end_epoch):
                 "start_utc": iso_utc(cursor),
                 "end_utc": iso_utc(window_end),
                 "ticks_returned": len(records),
-                "status": "SUCCESS"
+                "status": window_status
             })
 
             log(
                 f"{symbol}: window {windows_requested} | "
                 f"{iso_utc(cursor)} to {iso_utc(window_end)} | "
-                f"{len(records)} ticks"
+                f"{len(records)} ticks | {window_status}"
             )
 
         except Exception as error:
@@ -191,14 +215,13 @@ def collect_symbol(client, symbol, start_epoch, end_epoch):
                 "status": "FAILED"
             })
 
-            log(
-                f"{symbol}: window failed: {error}"
-            )
+            log(f"{symbol}: window failed: {error}")
 
         cursor = window_end + 1
         time.sleep(REQUEST_PAUSE)
 
     timestamps = [item[0] for item in combined]
+
     intervals = [
         timestamps[i] - timestamps[i - 1]
         for i in range(1, len(timestamps))
@@ -253,6 +276,7 @@ def collect_symbol(client, symbol, start_epoch, end_epoch):
     complete = (
         windows_succeeded == windows_requested
         and windows_requested > 0
+        and windows_at_limit == 0
     )
 
     result = {
@@ -260,6 +284,7 @@ def collect_symbol(client, symbol, start_epoch, end_epoch):
         "status": "COMPLETE" if complete else "INCOMPLETE",
         "windows_requested": windows_requested,
         "windows_succeeded": windows_succeeded,
+        "windows_at_limit": windows_at_limit,
         "window_errors": errors,
         "window_reports": window_reports,
         "requested_start_epoch": start_epoch,
@@ -304,6 +329,7 @@ def main():
         "pilot_symbols": PILOT_SYMBOLS,
         "requested_window_seconds": WINDOW_SECONDS,
         "window_chunk_seconds": WINDOW_CHUNK_SECONDS,
+        "request_tick_limit": REQUEST_TICK_LIMIT,
         "authenticated": False,
         "trading_enabled": False,
         "results": [],
@@ -316,7 +342,6 @@ def main():
         time_response = client.request({"time": 1})
         server_epoch = int(time_response["time"])
 
-        # Use the last fully elapsed second.
         end_epoch = server_epoch - 1
         start_epoch = end_epoch - WINDOW_SECONDS + 1
 
@@ -385,6 +410,7 @@ def main():
         "status",
         "windows_requested",
         "windows_succeeded",
+        "windows_at_limit",
         "stored_tick_records",
         "unique_timestamp_count",
         "duplicate_timestamp_records",
