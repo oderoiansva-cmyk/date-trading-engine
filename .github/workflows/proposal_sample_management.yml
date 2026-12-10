@@ -1,0 +1,53 @@
+
+name: D.A.T.E. - Proposal Sample Management
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "47 5 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: date-proposal-sample-management
+  cancel-in-progress: false
+
+jobs:
+  manage-proposal-samples:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout engine repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: engine
+
+      - name: Checkout research archive
+        uses: actions/checkout@v4
+        with:
+          ref: research-data
+          path: archive
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run read-only proposal sample manager
+        working-directory: engine
+        env:
+          DATE_PROPOSAL_QUOTE_ROOT: ../archive/proposal_quotes
+          DATE_TICK_ARCHIVE_ROOT: ../archive/tick_data
+        run: python -u proposal_sample_manager.py
+
+      - name: Upload proposal sample reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: date-proposal-sample-management-report
+          path: engine/reports/proposal_samples/
+          if-no-files-found: warn
+          retention-days: 30
