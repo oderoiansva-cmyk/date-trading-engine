@@ -1,0 +1,51 @@
+
+name: D.A.T.E. - Proposal Outcome Evaluation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: date-proposal-outcome-evaluation
+  cancel-in-progress: false
+
+jobs:
+  evaluate-proposal-outcomes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout engine repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: engine
+
+      - name: Checkout research archive
+        uses: actions/checkout@v4
+        with:
+          ref: research-data
+          path: archive
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run read-only proposal outcome evaluator
+        working-directory: engine
+        env:
+          DATE_PROPOSAL_QUOTE_ROOT: ../archive/proposal_quotes
+          DATE_TICK_ARCHIVE_ROOT: ../archive/tick_data
+        run: python -u proposal_outcome_evaluator.py
+
+      - name: Upload proposal outcome reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: date-proposal-outcome-report
+          path: engine/reports/proposal_outcomes/
+          if-no-files-found: warn
+          retention-days: 30
