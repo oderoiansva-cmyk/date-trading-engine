@@ -1,0 +1,46 @@
+
+name: D.A.T.E. - Proposal Quote Collection
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 * * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: date-proposal-quote-collection
+  cancel-in-progress: false
+
+jobs:
+  collect-proposal-quotes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Collect Deriv proposal quotes
+        run: python -u proposal_quote_collector.py
+
+      - name: Upload proposal quote reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: date-proposal-quote-report
+          path: reports/proposal_quotes/
+          if-no-files-found: warn
+          retention-days: 30
