@@ -1,11 +1,12 @@
 
 #!/usr/bin/env python3
 """
-D.A.T.E. Phase 5B
-Read-only alignment of archived Deriv proposal quotes with historical ticks.
+D.A.T.E. Phase 5B — Tick-count outcome evaluator.
 
-No WebSocket connection, account authentication, proposal requests,
-buy/sell calls, or trading execution are performed.
+Read-only historical reconstruction of Deriv tick-duration proposals.
+
+No Deriv requests, authentication, account access, buy/sell calls,
+or trading execution.
 """
 
 from __future__ import annotations
@@ -15,7 +16,6 @@ import gzip
 import json
 import math
 import os
-import sys
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,14 +34,7 @@ EXPECTED_SYMBOLS = {
     "RDBEAR", "R_25", "R_50",
 }
 
-REQUIRED_TICK_COLUMNS = {"symbol", "epoch", "price"}
 PRICE_TOLERANCE = 1e-8
-
-
-def utc_iso(epoch):
-    return datetime.fromtimestamp(
-        int(epoch), timezone.utc
-    ).isoformat()
 
 
 def log(message):
@@ -51,11 +44,9 @@ def log(message):
 def safe_number(value):
     try:
         number = float(value)
-        if math.isfinite(number):
-            return number
+        return number if math.isfinite(number) else None
     except (TypeError, ValueError, OverflowError):
-        pass
-    return None
+        return None
 
 
 def safe_epoch(value):
@@ -68,24 +59,34 @@ def safe_epoch(value):
     return None
 
 
+def utc_iso(epoch):
+    if epoch is None:
+        return None
+    return datetime.fromtimestamp(
+        int(epoch), timezone.utc
+    ).isoformat()
+
+
 def load_quotes():
     if not QUOTE_ROOT.exists():
         raise FileNotFoundError(
-            f"Proposal quote archive not found: {QUOTE_ROOT}"
+            f"Quote archive not found: {QUOTE_ROOT}"
         )
 
-    files = sorted(QUOTE_ROOT.rglob("proposal_quotes_*.json"))
+    files = sorted(
+        QUOTE_ROOT.rglob("proposal_quotes_*.json")
+    )
 
     if not files:
         raise FileNotFoundError(
-            f"No timestamped proposal JSON files found in {QUOTE_ROOT}"
+            "No timestamped proposal quote JSON files found."
         )
 
     quotes = []
-    seen_ids = set()
-    duplicate_ids = 0
-    malformed_records = 0
-    source_files = 0
+    seen = set()
+    duplicate_count = 0
+    malformed_count = 0
+    source_files_read = 0
 
     for path in files:
         try:
@@ -98,7 +99,7 @@ def load_quotes():
         if not isinstance(document, dict):
             continue
 
-        source_files += 1
+        source_files_read += 1
         records = document.get("quotes", [])
 
         if not isinstance(records, list):
@@ -106,7 +107,7 @@ def load_quotes():
 
         for record in records:
             if not isinstance(record, dict):
-                malformed_records += 1
+                malformed_count += 1
                 continue
 
             if record.get("status") != "SUCCESS":
@@ -117,43 +118,53 @@ def load_quotes():
                 record.get("contract_type", "")
             ).upper()
 
-            expiry = safe_epoch(record.get("date_expiry"))
-            entry_time = safe_epoch(record.get("spot_time"))
+            entry_epoch = safe_epoch(record.get("spot_time"))
+            expiry_epoch = safe_epoch(record.get("date_expiry"))
             entry_spot = safe_number(record.get("spot"))
+            duration = safe_number(record.get("duration"))
+
+            duration_unit = str(
+                record.get("duration_unit", "")
+            ).lower()
 
             if (
                 symbol not in EXPECTED_SYMBOLS
                 or contract_type not in {"CALL", "PUT"}
-                or expiry is None
+                or entry_epoch is None
+                or expiry_epoch is None
                 or entry_spot is None
                 or entry_spot <= 0
+                or duration is None
+                or duration <= 0
+                or not duration.is_integer()
             ):
-                malformed_records += 1
+                malformed_count += 1
                 continue
 
             proposal_id = record.get("proposal_id")
 
-            if proposal_id:
-                unique_key = str(proposal_id)
-            else:
-                unique_key = (
+            unique_key = (
+                str(proposal_id)
+                if proposal_id
+                else (
                     f"{path.name}|{symbol}|{contract_type}|"
-                    f"{record.get('duration')}|{expiry}|{entry_spot}"
+                    f"{duration}|{entry_epoch}|{entry_spot}"
                 )
+            )
 
-            if unique_key in seen_ids:
-                duplicate_ids += 1
+            if unique_key in seen:
+                duplicate_count += 1
                 continue
 
-            seen_ids.add(unique_key)
+            seen.add(unique_key)
 
             quotes.append({
                 "proposal_id": proposal_id,
                 "source_file": path.name,
                 "symbol": symbol,
                 "contract_type": contract_type,
-                "duration": record.get("duration"),
-                "duration_unit": record.get("duration_unit"),
+                "duration": int(duration),
+                "duration_unit": duration_unit,
                 "currency": record.get("currency"),
                 "stake_amount": safe_number(
                     record.get("stake_amount")
@@ -163,46 +174,32 @@ def load_quotes():
                 ),
                 "payout": safe_number(record.get("payout")),
                 "entry_spot": entry_spot,
-                "entry_epoch": entry_time,
-                "expiry_epoch": expiry,
+                "entry_epoch": entry_epoch,
+                "expiry_epoch": expiry_epoch,
                 "longcode": record.get("longcode"),
             })
 
     if not quotes:
-        raise ValueError(
-            "No valid successful proposal quotes were found."
-        )
+        raise ValueError("No valid successful quotes found.")
 
     metadata = {
         "source_files_found": len(files),
-        "source_files_read": source_files,
+        "source_files_read": source_files_read,
         "successful_quotes_loaded": len(quotes),
-        "duplicate_proposal_ids_skipped": duplicate_ids,
-        "malformed_quote_records_skipped": malformed_records,
+        "duplicate_quotes_skipped": duplicate_count,
+        "malformed_quotes_skipped": malformed_count,
     }
 
     return quotes, metadata
 
 
-def build_required_timestamps(quotes):
-    required = defaultdict(set)
-
-    for quote in quotes:
-        symbol = quote["symbol"]
-        required[symbol].add(quote["expiry_epoch"])
-
-        if quote["entry_epoch"] is not None:
-            required[symbol].add(quote["entry_epoch"])
-
-    return required
-
-
-def load_required_ticks(required):
+def load_tick_events():
     """
-    Scan every compressed tick batch.
+    Store one price per symbol and epoch.
 
-    Only retain timestamps needed by proposal quotes. Track the maximum
-    archived epoch per symbol to distinguish pending from unmatched.
+    Exact duplicate rows across overlapping batches are deduplicated.
+    Multiple different prices at one timestamp are retained as an
+    ambiguous timestamp; their ordering cannot safely be reconstructed.
     """
 
     if not TICK_ROOT.exists():
@@ -213,12 +210,9 @@ def load_required_ticks(required):
     files = sorted(TICK_ROOT.rglob("ticks_*.csv.gz"))
 
     if not files:
-        raise FileNotFoundError(
-            f"No compressed tick batches found in {TICK_ROOT}"
-        )
+        raise FileNotFoundError("No compressed tick batches found.")
 
-    latest_epoch = {}
-    matched_prices = defaultdict(set)
+    events = defaultdict(lambda: defaultdict(set))
 
     stats = {
         "batch_files_found": len(files),
@@ -226,8 +220,8 @@ def load_required_ticks(required):
         "valid_tick_rows": 0,
         "invalid_tick_rows": 0,
         "unknown_symbol_rows": 0,
-        "exact_duplicate_rows_for_requested_times": 0,
-        "conflicting_prices_at_requested_timestamp": 0,
+        "exact_duplicate_rows": 0,
+        "ambiguous_timestamp_groups": 0,
     }
 
     for path in files:
@@ -237,14 +231,13 @@ def load_required_ticks(required):
             ) as handle:
                 reader = csv.DictReader(handle)
 
-                if not reader.fieldnames:
-                    log(f"WARNING: Empty tick batch: {path}")
-                    continue
+                required = {"symbol", "epoch", "price"}
 
-                if not REQUIRED_TICK_COLUMNS.issubset(
-                    set(reader.fieldnames)
+                if (
+                    not reader.fieldnames
+                    or not required.issubset(set(reader.fieldnames))
                 ):
-                    log(f"WARNING: Invalid tick header: {path}")
+                    log(f"WARNING: Invalid CSV header: {path}")
                     continue
 
                 stats["batch_files_read"] += 1
@@ -269,159 +262,182 @@ def load_required_ticks(required):
 
                     stats["valid_tick_rows"] += 1
 
-                    previous_latest = latest_epoch.get(symbol)
-
-                    if (
-                        previous_latest is None
-                        or epoch > previous_latest
-                    ):
-                        latest_epoch[symbol] = epoch
-
-                    if epoch not in required.get(symbol, set()):
-                        continue
-
-                    price_set = matched_prices[(symbol, epoch)]
+                    price_set = events[symbol][epoch]
 
                     if price in price_set:
-                        stats[
-                            "exact_duplicate_rows_for_requested_times"
-                        ] += 1
-                    else:
-                        if price_set:
-                            stats[
-                                "conflicting_prices_at_requested_timestamp"
-                            ] += 1
+                        stats["exact_duplicate_rows"] += 1
 
-                        price_set.add(price)
+                    price_set.add(price)
 
         except (OSError, EOFError, gzip.BadGzipFile) as exc:
-            log(f"WARNING: Cannot read batch {path}: {exc}")
+            log(f"WARNING: Cannot read {path}: {exc}")
 
-    return latest_epoch, matched_prices, stats
+    timelines = {}
+
+    for symbol, timestamp_map in events.items():
+        timelines[symbol] = []
+
+        for epoch in sorted(timestamp_map):
+            prices = timestamp_map[epoch]
+
+            if len(prices) > 1:
+                stats["ambiguous_timestamp_groups"] += 1
+                timelines[symbol].append({
+                    "epoch": epoch,
+                    "price": None,
+                    "ambiguous": True,
+                })
+            else:
+                timelines[symbol].append({
+                    "epoch": epoch,
+                    "price": next(iter(prices)),
+                    "ambiguous": False,
+                })
+
+    return timelines, stats
 
 
-def classify_quote(quote, latest_epoch, matched_prices):
+def find_entry_index(timeline, entry_epoch):
+    for index, event in enumerate(timeline):
+        if event["epoch"] == entry_epoch:
+            return index
+        if event["epoch"] > entry_epoch:
+            break
+    return None
+
+
+def classify_quote(quote, timelines):
     symbol = quote["symbol"]
-    expiry = quote["expiry_epoch"]
-    entry_spot = quote["entry_spot"]
-    contract_type = quote["contract_type"]
-
-    latest = latest_epoch.get(symbol)
-    expiry_prices = matched_prices.get((symbol, expiry), set())
+    timeline = timelines.get(symbol, [])
 
     result = {
         **quote,
-        "expiry_utc": utc_iso(expiry),
-        "latest_archived_epoch": latest,
-        "latest_archived_utc": (
-            utc_iso(latest) if latest else None
-        ),
-        "expiry_tick_price": None,
+        "entry_utc": utc_iso(quote["entry_epoch"]),
+        "date_expiry_utc": utc_iso(quote["expiry_epoch"]),
+        "entry_tick_price": None,
+        "entry_tick_status": "NOT_FOUND",
+        "settlement_tick_epoch": None,
+        "settlement_tick_utc": None,
+        "settlement_tick_price": None,
+        "settlement_tick_number": None,
+        "settlement_time_offset_seconds": None,
+        "date_expiry_epoch_tick_status": None,
         "price_change": None,
         "price_change_percent": None,
         "directional_outcome": None,
         "settlement_outcome": None,
-        "entry_tick_price": None,
-        "entry_tick_match": "NOT_CHECKED",
-        "entry_spot_difference": None,
-        "expiry_match_status": None,
+        "settlement_status": None,
+        "settlement_rule_source": None,
         "gross_payout_if_won": None,
         "net_result_if_won": None,
         "net_result_if_lost": None,
-        "settlement_rule_source": None,
     }
 
-    # Check the entry timestamp independently.
-    entry_epoch = quote["entry_epoch"]
-
-    if entry_epoch is not None:
-        entry_prices = matched_prices.get(
-            (symbol, entry_epoch), set()
-        )
-
-        if len(entry_prices) == 1:
-            archived_entry = next(iter(entry_prices))
-            result["entry_tick_price"] = archived_entry
-            difference = archived_entry - entry_spot
-            result["entry_spot_difference"] = difference
-
-            if math.isclose(
-                archived_entry,
-                entry_spot,
-                rel_tol=0,
-                abs_tol=PRICE_TOLERANCE,
-            ):
-                result["entry_tick_match"] = "MATCH"
-            else:
-                result["entry_tick_match"] = "PRICE_DIFFERENCE"
-
-        elif len(entry_prices) > 1:
-            result["entry_tick_match"] = "AMBIGUOUS"
-
-        elif latest is not None and latest < entry_epoch:
-            result["entry_tick_match"] = "ARCHIVE_NOT_REACHED"
-
-        else:
-            result["entry_tick_match"] = "NO_EXACT_ENTRY_TICK"
-
-    # Exact expiry timestamp is mandatory.
-    if latest is None or latest < expiry:
-        result["expiry_match_status"] = "PENDING_ARCHIVE_COVERAGE"
+    if quote["duration_unit"] != "t":
+        result["settlement_status"] = "UNSUPPORTED_DURATION_UNIT"
         return result
 
-    if not expiry_prices:
-        result["expiry_match_status"] = "UNMATCHED"
+    entry_index = find_entry_index(
+        timeline, quote["entry_epoch"]
+    )
+
+    if entry_index is None:
+        result["entry_tick_status"] = "NO_EXACT_ENTRY_TIMESTAMP"
+        result["settlement_status"] = "ENTRY_NOT_VERIFIED"
         return result
 
-    if len(expiry_prices) > 1:
-        result["expiry_match_status"] = "AMBIGUOUS"
+    entry_event = timeline[entry_index]
+
+    if entry_event["ambiguous"]:
+        result["entry_tick_status"] = "AMBIGUOUS_ENTRY_TIMESTAMP"
+        result["settlement_status"] = "ENTRY_NOT_VERIFIED"
         return result
 
-    expiry_price = next(iter(expiry_prices))
+    archived_entry_price = entry_event["price"]
+    result["entry_tick_price"] = archived_entry_price
 
-    result["expiry_match_status"] = "MATCHED"
-    result["expiry_tick_price"] = expiry_price
+    if not math.isclose(
+        archived_entry_price,
+        quote["entry_spot"],
+        rel_tol=0,
+        abs_tol=PRICE_TOLERANCE,
+    ):
+        result["entry_tick_status"] = "ENTRY_PRICE_DIFFERENCE"
+        result["settlement_status"] = "ENTRY_NOT_VERIFIED"
+        return result
 
-    change = expiry_price - entry_spot
+    result["entry_tick_status"] = "MATCH"
+
+    duration = quote["duration"]
+    target_index = entry_index + duration
+
+    if target_index >= len(timeline):
+        result["settlement_status"] = "PENDING_TICK_COVERAGE"
+        return result
+
+    # Every subsequent event up to the target must be unambiguous.
+    required_events = timeline[entry_index + 1:target_index + 1]
+
+    if len(required_events) != duration:
+        result["settlement_status"] = "PENDING_TICK_COVERAGE"
+        return result
+
+    if any(event["ambiguous"] for event in required_events):
+        result["settlement_status"] = "AMBIGUOUS_TICK_SEQUENCE"
+        return result
+
+    settlement_event = timeline[target_index]
+    settlement_epoch = settlement_event["epoch"]
+    settlement_price = settlement_event["price"]
+
+    result["settlement_tick_number"] = duration
+    result["settlement_tick_epoch"] = settlement_epoch
+    result["settlement_tick_utc"] = utc_iso(settlement_epoch)
+    result["settlement_tick_price"] = settlement_price
+    result["settlement_time_offset_seconds"] = (
+        settlement_epoch - quote["expiry_epoch"]
+    )
+
+    result["date_expiry_epoch_tick_status"] = (
+        "MATCH"
+        if settlement_epoch == quote["expiry_epoch"]
+        else "TIME_OFFSET"
+    )
+
+    change = settlement_price - quote["entry_spot"]
     result["price_change"] = change
+    result["price_change_percent"] = (
+        change / quote["entry_spot"] * 100
+    )
 
-    if entry_spot != 0:
-        result["price_change_percent"] = (
-            change / entry_spot
-        ) * 100
-
-    # Deriv proposal longcodes explicitly state strict higher/lower.
     longcode = str(quote.get("longcode") or "").lower()
 
     if "strictly higher" in longcode:
         rule = "STRICTLY_HIGHER"
+        won = settlement_price > quote["entry_spot"]
     elif "strictly lower" in longcode:
         rule = "STRICTLY_LOWER"
+        won = settlement_price < quote["entry_spot"]
     else:
         rule = None
+        won = None
 
     result["settlement_rule_source"] = (
         "PROPOSAL_LONGCODE" if rule else "NOT_CONFIRMED"
     )
 
-    if rule == "STRICTLY_HIGHER":
-        won = expiry_price > entry_spot
-    elif rule == "STRICTLY_LOWER":
-        won = expiry_price < entry_spot
-    else:
-        won = None
-
-    if expiry_price == entry_spot:
+    if settlement_price == quote["entry_spot"]:
         result["directional_outcome"] = "NO_CHANGE"
-    elif expiry_price > entry_spot:
+    elif settlement_price > quote["entry_spot"]:
         result["directional_outcome"] = "UP"
     else:
         result["directional_outcome"] = "DOWN"
 
     if won is None:
-        result["settlement_outcome"] = "RULE_NOT_CONFIRMED"
+        result["settlement_status"] = "RULE_NOT_CONFIRMED"
         return result
 
+    result["settlement_status"] = "SETTLED_BY_TICK_COUNT"
     result["settlement_outcome"] = "WIN" if won else "LOSS"
 
     ask = quote["ask_price"]
@@ -435,21 +451,17 @@ def classify_quote(quote, latest_epoch, matched_prices):
     return result
 
 
-def write_reports(results, metadata, tick_stats):
-    REPORT_ROOT.mkdir(parents=True, exist_ok=True)
-
+def summarize(results, quote_metadata, tick_stats):
     counts = defaultdict(int)
-    for item in results:
-        counts[item["expiry_match_status"]] += 1
+    by_symbol = defaultdict(list)
 
-    matched = [
-        item for item in results
-        if item["expiry_match_status"] == "MATCHED"
-    ]
+    for item in results:
+        counts[item["settlement_status"]] += 1
+        by_symbol[item["symbol"]].append(item)
 
     settled = [
-        item for item in matched
-        if item["settlement_outcome"] in {"WIN", "LOSS"}
+        item for item in results
+        if item["settlement_status"] == "SETTLED_BY_TICK_COUNT"
     ]
 
     wins = sum(
@@ -461,61 +473,77 @@ def write_reports(results, metadata, tick_stats):
         for item in settled
     )
 
-    known_pnl = [
+    pnl_rows = [
         item for item in settled
         if item["net_result_if_won"] is not None
     ]
 
     hypothetical_net = sum(
-        (
-            item["net_result_if_won"]
-            if item["settlement_outcome"] == "WIN"
-            else item["net_result_if_lost"]
-        )
-        for item in known_pnl
+        item["net_result_if_won"]
+        if item["settlement_outcome"] == "WIN"
+        else item["net_result_if_lost"]
+        for item in pnl_rows
     )
 
-    generated = datetime.now(timezone.utc).isoformat()
+    symbol_summary = {}
 
-    summary = {
-        "generated_at_utc": generated,
+    for symbol, items in sorted(by_symbol.items()):
+        symbol_settled = [
+            item for item in items
+            if item["settlement_status"] == "SETTLED_BY_TICK_COUNT"
+        ]
+
+        symbol_wins = sum(
+            item["settlement_outcome"] == "WIN"
+            for item in symbol_settled
+        )
+
+        symbol_summary[symbol] = {
+            "quotes": len(items),
+            "settled_by_tick_count": len(symbol_settled),
+            "wins": symbol_wins,
+            "losses": len(symbol_settled) - symbol_wins,
+            "date_expiry_epoch_matches": sum(
+                item["date_expiry_epoch_tick_status"] == "MATCH"
+                for item in symbol_settled
+            ),
+            "date_expiry_epoch_offsets": sum(
+                item["date_expiry_epoch_tick_status"] == "TIME_OFFSET"
+                for item in symbol_settled
+            ),
+        }
+
+    return {
+        "generated_at_utc": datetime.now(
+            timezone.utc
+        ).isoformat(),
         "engine": "D.A.T.E. Proposal Outcome Evaluator",
-        "phase": "5B",
+        "phase": "5B — Tick-count alignment",
         "quotes_loaded": len(results),
-        "expiry_matched": counts["MATCHED"],
-        "pending_archive_coverage": counts[
-            "PENDING_ARCHIVE_COVERAGE"
-        ],
-        "unmatched_exact_expiry": counts["UNMATCHED"],
-        "ambiguous_expiry": counts["AMBIGUOUS"],
-        "settled_directional_quotes": len(settled),
+        "settled_by_tick_count": len(settled),
+        "pending_tick_coverage": counts["PENDING_TICK_COVERAGE"],
+        "entry_not_verified": counts["ENTRY_NOT_VERIFIED"],
+        "ambiguous_tick_sequences": counts["AMBIGUOUS_TICK_SEQUENCE"],
+        "unsupported_duration_units": counts["UNSUPPORTED_DURATION_UNIT"],
+        "settlement_rules_not_confirmed": counts["RULE_NOT_CONFIRMED"],
         "directional_wins": wins,
         "directional_losses": losses,
         "directional_win_rate_percent": (
             round(100 * wins / len(settled), 4)
             if settled else None
         ),
-        "quotes_with_known_hypothetical_pnl": len(known_pnl),
-        "hypothetical_net_if_all_quotes_taken": (
+        "quotes_with_hypothetical_pnl": len(pnl_rows),
+        "hypothetical_net_on_matched_quotes": (
             round(hypothetical_net, 8)
-            if known_pnl else None
+            if pnl_rows else None
         ),
         "entry_tick_matches": sum(
-            item["entry_tick_match"] == "MATCH"
+            item["entry_tick_status"] == "MATCH"
             for item in results
         ),
-        "entry_tick_price_differences": sum(
-            item["entry_tick_match"] == "PRICE_DIFFERENCE"
-            for item in results
-        ),
-        "entry_ticks_not_exactly_matched": sum(
-            item["entry_tick_match"] not in {
-                "MATCH", "PRICE_DIFFERENCE"
-            }
-            for item in results
-        ),
-        "quote_source_metadata": metadata,
+        "quote_source_metadata": quote_metadata,
         "tick_archive_scan": tick_stats,
+        "per_symbol": symbol_summary,
         "authenticated": False,
         "new_deriv_requests": 0,
         "buy_calls": 0,
@@ -523,13 +551,23 @@ def write_reports(results, metadata, tick_stats):
         "trading_enabled": False,
         "execution_enabled": False,
         "read_only": True,
+        "methodology": (
+            "Tick-duration contracts are reconstructed by counting "
+            "the specified number of subsequent archived ticks after "
+            "the exact entry spot_time. date_expiry is retained as a "
+            "separate timestamp cross-check. Ambiguous or unavailable "
+            "ticks are not substituted or interpolated."
+        ),
         "important_note": (
-            "Historical directional and hypothetical payout analysis only. "
-            "This does not establish strategy profitability, executable "
-            "prices, or future performance. Only exact expiry timestamps "
-            "are accepted. No interpolation or nearest-tick substitution."
+            "Historical reconstruction only. This is not a record of "
+            "executed contracts and does not establish profitability, "
+            "future performance, or executable prices."
         ),
     }
+
+
+def write_reports(results, summary):
+    REPORT_ROOT.mkdir(parents=True, exist_ok=True)
 
     json_path = REPORT_ROOT / "proposal_outcomes_latest.json"
     csv_path = REPORT_ROOT / "proposal_outcomes_latest.csv"
@@ -548,21 +586,25 @@ def write_reports(results, metadata, tick_stats):
         "symbol",
         "contract_type",
         "duration",
+        "duration_unit",
         "currency",
         "stake_amount",
         "ask_price",
         "payout",
         "entry_spot",
         "entry_epoch",
-        "expiry_epoch",
-        "expiry_utc",
-        "latest_archived_epoch",
-        "latest_archived_utc",
-        "expiry_match_status",
-        "entry_tick_match",
+        "entry_utc",
         "entry_tick_price",
-        "entry_spot_difference",
-        "expiry_tick_price",
+        "entry_tick_status",
+        "expiry_epoch",
+        "date_expiry_utc",
+        "settlement_tick_number",
+        "settlement_tick_epoch",
+        "settlement_tick_utc",
+        "settlement_tick_price",
+        "settlement_time_offset_seconds",
+        "date_expiry_epoch_tick_status",
+        "settlement_status",
         "price_change",
         "price_change_percent",
         "directional_outcome",
@@ -585,64 +627,33 @@ def write_reports(results, metadata, tick_stats):
         writer.writeheader()
         writer.writerows(results)
 
-    log("==========================================")
-    log("D.A.T.E. PHASE 5B EVALUATION COMPLETE")
+    log("========================================")
+    log("D.A.T.E. PHASE 5B — TICK COUNT RESULTS")
     log(json.dumps(summary, indent=2))
-
-    return summary
+    log("Reports saved to reports/proposal_outcomes/.")
 
 
 def main():
-    log("Loading archived proposal quote snapshots...")
+    log("Loading archived proposal quotes...")
     quotes, quote_metadata = load_quotes()
 
-    required = build_required_timestamps(quotes)
+    log(f"Loaded {len(quotes)} successful quotes.")
+    log("Loading and aligning archived tick events...")
 
-    log(
-        f"Loaded {len(quotes)} quotes. "
-        "Scanning archived tick batches..."
-    )
-
-    latest_epoch, matched_prices, tick_stats = (
-        load_required_ticks(required)
-    )
+    timelines, tick_stats = load_tick_events()
 
     results = [
-        classify_quote(
-            quote,
-            latest_epoch,
-            matched_prices,
-        )
+        classify_quote(quote, timelines)
         for quote in quotes
     ]
 
-    summary = write_reports(
+    summary = summarize(
         results,
         quote_metadata,
         tick_stats,
     )
 
-    if tick_stats["invalid_tick_rows"] > 0:
-        log(
-            "WARNING: Invalid tick rows were encountered. "
-            "Review the integrity audit."
-        )
-
-    if tick_stats["conflicting_prices_at_requested_timestamp"] > 0:
-        log(
-            "WARNING: Conflicting prices exist at requested "
-            "timestamps. Affected outcomes are marked AMBIGUOUS."
-        )
-
-    log(
-        "Reports saved under reports/proposal_outcomes/."
-    )
-
-    if summary["expiry_matched"] == 0:
-        log(
-            "WARNING: No exact expiry matches were found. "
-            "Review archive coverage and quote timestamps."
-        )
+    write_reports(results, summary)
 
 
 if __name__ == "__main__":
