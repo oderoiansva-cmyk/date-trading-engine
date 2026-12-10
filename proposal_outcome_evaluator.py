@@ -1,15 +1,15 @@
 
 #!/usr/bin/env python3
 """
-D.A.T.E. Phase 5B — Tick-count outcome evaluator.
+D.A.T.E. Phase 5C — Proposal Proxy Research Evaluator.
 
-Read-only historical reconstruction of Deriv tick-duration proposals.
+Reads archived proposal quotes and historical ticks.
+Treats proposal spot as a research reference, NOT an executed entry.
+Checks the tick sequence for gaps before calculating proxy outcomes.
 
 No Deriv requests, authentication, account access, buy/sell calls,
-or trading execution.
+or trading execution. No hypothetical P/L is calculated.
 """
-
-from __future__ import annotations
 
 import csv
 import gzip
@@ -32,6 +32,19 @@ EXPECTED_SYMBOLS = {
     "1HZ25V", "1HZ50V", "1HZ75V", "1HZ90V",
     "BOOM300N", "JD100", "JD75",
     "RDBEAR", "R_25", "R_50",
+}
+
+NOMINAL_INTERVAL = {
+    "1HZ25V": 1,
+    "1HZ50V": 1,
+    "1HZ75V": 1,
+    "1HZ90V": 1,
+    "BOOM300N": 1,
+    "JD100": 1,
+    "JD75": 1,
+    "RDBEAR": 2,
+    "R_25": 2,
+    "R_50": 2,
 }
 
 PRICE_TOLERANCE = 1e-8
@@ -68,24 +81,16 @@ def utc_iso(epoch):
 
 
 def load_quotes():
-    if not QUOTE_ROOT.exists():
-        raise FileNotFoundError(
-            f"Quote archive not found: {QUOTE_ROOT}"
-        )
-
-    files = sorted(
-        QUOTE_ROOT.rglob("proposal_quotes_*.json")
-    )
+    files = sorted(QUOTE_ROOT.rglob("proposal_quotes_*.json"))
 
     if not files:
         raise FileNotFoundError(
-            "No timestamped proposal quote JSON files found."
+            f"No timestamped quote files found in {QUOTE_ROOT}"
         )
 
     quotes = []
     seen = set()
-    duplicate_count = 0
-    malformed_count = 0
+    malformed = 0
     source_files_read = 0
 
     for path in files:
@@ -107,7 +112,7 @@ def load_quotes():
 
         for record in records:
             if not isinstance(record, dict):
-                malformed_count += 1
+                malformed += 1
                 continue
 
             if record.get("status") != "SUCCESS":
@@ -117,49 +122,39 @@ def load_quotes():
             contract_type = str(
                 record.get("contract_type", "")
             ).upper()
-
-            entry_epoch = safe_epoch(record.get("spot_time"))
-            expiry_epoch = safe_epoch(record.get("date_expiry"))
-            entry_spot = safe_number(record.get("spot"))
             duration = safe_number(record.get("duration"))
-
             duration_unit = str(
                 record.get("duration_unit", "")
             ).lower()
+            spot_time = safe_epoch(record.get("spot_time"))
+            expiry = safe_epoch(record.get("date_expiry"))
+            spot = safe_number(record.get("spot"))
 
             if (
                 symbol not in EXPECTED_SYMBOLS
                 or contract_type not in {"CALL", "PUT"}
-                or entry_epoch is None
-                or expiry_epoch is None
-                or entry_spot is None
-                or entry_spot <= 0
                 or duration is None
                 or duration <= 0
                 or not duration.is_integer()
+                or duration_unit != "t"
+                or spot_time is None
+                or expiry is None
+                or spot is None
+                or spot <= 0
             ):
-                malformed_count += 1
+                malformed += 1
                 continue
 
-            proposal_id = record.get("proposal_id")
-
-            unique_key = (
-                str(proposal_id)
-                if proposal_id
-                else (
-                    f"{path.name}|{symbol}|{contract_type}|"
-                    f"{duration}|{entry_epoch}|{entry_spot}"
-                )
+            key = (
+                path.name, symbol, contract_type,
+                int(duration), spot_time, spot
             )
 
-            if unique_key in seen:
-                duplicate_count += 1
+            if key in seen:
                 continue
-
-            seen.add(unique_key)
+            seen.add(key)
 
             quotes.append({
-                "proposal_id": proposal_id,
                 "source_file": path.name,
                 "symbol": symbol,
                 "contract_type": contract_type,
@@ -173,44 +168,30 @@ def load_quotes():
                     record.get("ask_price")
                 ),
                 "payout": safe_number(record.get("payout")),
-                "entry_spot": entry_spot,
-                "entry_epoch": entry_epoch,
-                "expiry_epoch": expiry_epoch,
+                "proposal_spot": spot,
+                "proposal_spot_time": spot_time,
+                "date_expiry": expiry,
                 "longcode": record.get("longcode"),
             })
 
     if not quotes:
-        raise ValueError("No valid successful quotes found.")
+        raise ValueError("No valid successful proposal quotes found.")
 
-    metadata = {
+    return quotes, {
         "source_files_found": len(files),
         "source_files_read": source_files_read,
         "successful_quotes_loaded": len(quotes),
-        "duplicate_quotes_skipped": duplicate_count,
-        "malformed_quotes_skipped": malformed_count,
+        "malformed_quotes_skipped": malformed,
     }
-
-    return quotes, metadata
 
 
 def load_tick_events():
-    """
-    Store one price per symbol and epoch.
-
-    Exact duplicate rows across overlapping batches are deduplicated.
-    Multiple different prices at one timestamp are retained as an
-    ambiguous timestamp; their ordering cannot safely be reconstructed.
-    """
-
-    if not TICK_ROOT.exists():
-        raise FileNotFoundError(
-            f"Tick archive not found: {TICK_ROOT}"
-        )
-
     files = sorted(TICK_ROOT.rglob("ticks_*.csv.gz"))
 
     if not files:
-        raise FileNotFoundError("No compressed tick batches found.")
+        raise FileNotFoundError(
+            f"No compressed tick batches found in {TICK_ROOT}"
+        )
 
     events = defaultdict(lambda: defaultdict(set))
 
@@ -230,7 +211,6 @@ def load_tick_events():
                 path, "rt", encoding="utf-8", newline=""
             ) as handle:
                 reader = csv.DictReader(handle)
-
                 required = {"symbol", "epoch", "price"}
 
                 if (
@@ -252,16 +232,11 @@ def load_tick_events():
                     epoch = safe_epoch(row.get("epoch"))
                     price = safe_number(row.get("price"))
 
-                    if (
-                        epoch is None
-                        or price is None
-                        or price <= 0
-                    ):
+                    if epoch is None or price is None or price <= 0:
                         stats["invalid_tick_rows"] += 1
                         continue
 
                     stats["valid_tick_rows"] += 1
-
                     price_set = events[symbol][epoch]
 
                     if price in price_set:
@@ -275,33 +250,35 @@ def load_tick_events():
     timelines = {}
 
     for symbol, timestamp_map in events.items():
-        timelines[symbol] = []
+        timeline = []
 
         for epoch in sorted(timestamp_map):
             prices = timestamp_map[epoch]
 
             if len(prices) > 1:
                 stats["ambiguous_timestamp_groups"] += 1
-                timelines[symbol].append({
+                timeline.append({
                     "epoch": epoch,
                     "price": None,
                     "ambiguous": True,
                 })
             else:
-                timelines[symbol].append({
+                timeline.append({
                     "epoch": epoch,
                     "price": next(iter(prices)),
                     "ambiguous": False,
                 })
 
+        timelines[symbol] = timeline
+
     return timelines, stats
 
 
-def find_entry_index(timeline, entry_epoch):
+def find_exact_index(timeline, epoch):
     for index, event in enumerate(timeline):
-        if event["epoch"] == entry_epoch:
+        if event["epoch"] == epoch:
             return index
-        if event["epoch"] > entry_epoch:
+        if event["epoch"] > epoch:
             break
     return None
 
@@ -312,238 +289,187 @@ def classify_quote(quote, timelines):
 
     result = {
         **quote,
-        "entry_utc": utc_iso(quote["entry_epoch"]),
-        "date_expiry_utc": utc_iso(quote["expiry_epoch"]),
-        "entry_tick_price": None,
-        "entry_tick_status": "NOT_FOUND",
-        "settlement_tick_epoch": None,
-        "settlement_tick_utc": None,
-        "settlement_tick_price": None,
-        "settlement_tick_number": None,
-        "settlement_time_offset_seconds": None,
-        "date_expiry_epoch_tick_status": None,
-        "price_change": None,
-        "price_change_percent": None,
-        "directional_outcome": None,
-        "settlement_outcome": None,
-        "settlement_status": None,
-        "settlement_rule_source": None,
-        "gross_payout_if_won": None,
-        "net_result_if_won": None,
-        "net_result_if_lost": None,
+        "proposal_spot_utc": utc_iso(
+            quote["proposal_spot_time"]
+        ),
+        "date_expiry_utc": utc_iso(quote["date_expiry"]),
+        "proposal_spot_archive_status": "NOT_FOUND",
+        "archived_reference_price": None,
+        "proxy_settlement_epoch": None,
+        "proxy_settlement_utc": None,
+        "proxy_settlement_price": None,
+        "proxy_tick_number": None,
+        "proxy_expiry_offset_seconds": None,
+        "proxy_direction": None,
+        "proxy_directional_result": None,
+        "proxy_status": None,
+        "sequence_gap_count": None,
+        "largest_sequence_interval_seconds": None,
+        "outcome_type": "PROPOSAL_BASED_PROXY_ONLY",
     }
 
-    if quote["duration_unit"] != "t":
-        result["settlement_status"] = "UNSUPPORTED_DURATION_UNIT"
-        return result
-
-    entry_index = find_entry_index(
-        timeline, quote["entry_epoch"]
+    entry_index = find_exact_index(
+        timeline, quote["proposal_spot_time"]
     )
 
     if entry_index is None:
-        result["entry_tick_status"] = "NO_EXACT_ENTRY_TIMESTAMP"
-        result["settlement_status"] = "ENTRY_NOT_VERIFIED"
+        result["proxy_status"] = "REFERENCE_TICK_NOT_FOUND"
         return result
 
     entry_event = timeline[entry_index]
 
     if entry_event["ambiguous"]:
-        result["entry_tick_status"] = "AMBIGUOUS_ENTRY_TIMESTAMP"
-        result["settlement_status"] = "ENTRY_NOT_VERIFIED"
+        result["proposal_spot_archive_status"] = "AMBIGUOUS"
+        result["proxy_status"] = "AMBIGUOUS_REFERENCE_TICK"
         return result
 
-    archived_entry_price = entry_event["price"]
-    result["entry_tick_price"] = archived_entry_price
+    archived_price = entry_event["price"]
+    result["archived_reference_price"] = archived_price
 
     if not math.isclose(
-        archived_entry_price,
-        quote["entry_spot"],
+        archived_price,
+        quote["proposal_spot"],
         rel_tol=0,
         abs_tol=PRICE_TOLERANCE,
     ):
-        result["entry_tick_status"] = "ENTRY_PRICE_DIFFERENCE"
-        result["settlement_status"] = "ENTRY_NOT_VERIFIED"
+        result["proposal_spot_archive_status"] = "PRICE_DIFFERENCE"
+        result["proxy_status"] = "REFERENCE_PRICE_MISMATCH"
         return result
 
-    result["entry_tick_status"] = "MATCH"
+    result["proposal_spot_archive_status"] = (
+        "PROPOSAL_SPOT_MATCHES_ARCHIVE"
+    )
 
     duration = quote["duration"]
     target_index = entry_index + duration
 
     if target_index >= len(timeline):
-        result["settlement_status"] = "PENDING_TICK_COVERAGE"
+        result["proxy_status"] = "INSUFFICIENT_FUTURE_TICKS"
         return result
 
-    # Every subsequent event up to the target must be unambiguous.
-    required_events = timeline[entry_index + 1:target_index + 1]
+    sequence = timeline[entry_index + 1:target_index + 1]
 
-    if len(required_events) != duration:
-        result["settlement_status"] = "PENDING_TICK_COVERAGE"
+    if len(sequence) != duration:
+        result["proxy_status"] = "INSUFFICIENT_FUTURE_TICKS"
         return result
 
-    if any(event["ambiguous"] for event in required_events):
-        result["settlement_status"] = "AMBIGUOUS_TICK_SEQUENCE"
+    if any(event["ambiguous"] for event in sequence):
+        result["proxy_status"] = "AMBIGUOUS_TICK_SEQUENCE"
         return result
 
-    settlement_event = timeline[target_index]
-    settlement_epoch = settlement_event["epoch"]
-    settlement_price = settlement_event["price"]
+    all_events = [entry_event] + sequence
+    intervals = [
+        all_events[i]["epoch"] - all_events[i - 1]["epoch"]
+        for i in range(1, len(all_events))
+    ]
 
-    result["settlement_tick_number"] = duration
-    result["settlement_tick_epoch"] = settlement_epoch
-    result["settlement_tick_utc"] = utc_iso(settlement_epoch)
-    result["settlement_tick_price"] = settlement_price
-    result["settlement_time_offset_seconds"] = (
-        settlement_epoch - quote["expiry_epoch"]
+    nominal = NOMINAL_INTERVAL[symbol]
+    gap_count = sum(interval > nominal for interval in intervals)
+
+    result["sequence_gap_count"] = gap_count
+    result["largest_sequence_interval_seconds"] = (
+        max(intervals) if intervals else None
     )
 
-    result["date_expiry_epoch_tick_status"] = (
-        "MATCH"
-        if settlement_epoch == quote["expiry_epoch"]
-        else "TIME_OFFSET"
+    if gap_count:
+        result["proxy_status"] = "GAP_IN_PROXY_SEQUENCE"
+        return result
+
+    settlement = sequence[-1]
+    settlement_price = settlement["price"]
+    change = settlement_price - quote["proposal_spot"]
+
+    result["proxy_tick_number"] = duration
+    result["proxy_settlement_epoch"] = settlement["epoch"]
+    result["proxy_settlement_utc"] = utc_iso(
+        settlement["epoch"]
+    )
+    result["proxy_settlement_price"] = settlement_price
+    result["proxy_expiry_offset_seconds"] = (
+        settlement["epoch"] - quote["date_expiry"]
     )
 
-    change = settlement_price - quote["entry_spot"]
-    result["price_change"] = change
-    result["price_change_percent"] = (
-        change / quote["entry_spot"] * 100
-    )
+    if change > 0:
+        result["proxy_direction"] = "UP"
+    elif change < 0:
+        result["proxy_direction"] = "DOWN"
+    else:
+        result["proxy_direction"] = "NO_CHANGE"
 
     longcode = str(quote.get("longcode") or "").lower()
 
     if "strictly higher" in longcode:
-        rule = "STRICTLY_HIGHER"
-        won = settlement_price > quote["entry_spot"]
+        result["proxy_directional_result"] = (
+            "PROXY_WIN" if settlement_price > quote["proposal_spot"]
+            else "PROXY_LOSS"
+        )
     elif "strictly lower" in longcode:
-        rule = "STRICTLY_LOWER"
-        won = settlement_price < quote["entry_spot"]
+        result["proxy_directional_result"] = (
+            "PROXY_WIN" if settlement_price < quote["proposal_spot"]
+            else "PROXY_LOSS"
+        )
     else:
-        rule = None
-        won = None
-
-    result["settlement_rule_source"] = (
-        "PROPOSAL_LONGCODE" if rule else "NOT_CONFIRMED"
-    )
-
-    if settlement_price == quote["entry_spot"]:
-        result["directional_outcome"] = "NO_CHANGE"
-    elif settlement_price > quote["entry_spot"]:
-        result["directional_outcome"] = "UP"
-    else:
-        result["directional_outcome"] = "DOWN"
-
-    if won is None:
-        result["settlement_status"] = "RULE_NOT_CONFIRMED"
+        result["proxy_status"] = "CONTRACT_RULE_NOT_RECOGNIZED"
         return result
 
-    result["settlement_status"] = "SETTLED_BY_TICK_COUNT"
-    result["settlement_outcome"] = "WIN" if won else "LOSS"
-
-    ask = quote["ask_price"]
-    payout = quote["payout"]
-
-    if ask is not None and payout is not None:
-        result["gross_payout_if_won"] = payout
-        result["net_result_if_won"] = payout - ask
-        result["net_result_if_lost"] = -ask
-
+    result["proxy_status"] = "PROXY_SEQUENCE_COMPLETE"
     return result
 
 
-def summarize(results, quote_metadata, tick_stats):
-    counts = defaultdict(int)
-    by_symbol = defaultdict(list)
+def main():
+    log("Loading archived proposal quotes...")
+    quotes, quote_stats = load_quotes()
+    log(f"Loaded {len(quotes)} successful quotes.")
 
-    for item in results:
-        counts[item["settlement_status"]] += 1
-        by_symbol[item["symbol"]].append(item)
+    log("Loading archived tick events...")
+    timelines, tick_stats = load_tick_events()
 
-    settled = [
-        item for item in results
-        if item["settlement_status"] == "SETTLED_BY_TICK_COUNT"
+    results = [
+        classify_quote(quote, timelines)
+        for quote in quotes
+    ]
+
+    complete = [
+        row for row in results
+        if row["proxy_status"] == "PROXY_SEQUENCE_COMPLETE"
     ]
 
     wins = sum(
-        item["settlement_outcome"] == "WIN"
-        for item in settled
+        row["proxy_directional_result"] == "PROXY_WIN"
+        for row in complete
     )
     losses = sum(
-        item["settlement_outcome"] == "LOSS"
-        for item in settled
+        row["proxy_directional_result"] == "PROXY_LOSS"
+        for row in complete
     )
 
-    pnl_rows = [
-        item for item in settled
-        if item["net_result_if_won"] is not None
-    ]
+    by_status = defaultdict(int)
+    by_symbol = defaultdict(list)
 
-    hypothetical_net = sum(
-        item["net_result_if_won"]
-        if item["settlement_outcome"] == "WIN"
-        else item["net_result_if_lost"]
-        for item in pnl_rows
-    )
+    for row in results:
+        by_status[row["proxy_status"]] += 1
+        by_symbol[row["symbol"]].append(row)
 
-    symbol_summary = {}
-
-    for symbol, items in sorted(by_symbol.items()):
-        symbol_settled = [
-            item for item in items
-            if item["settlement_status"] == "SETTLED_BY_TICK_COUNT"
-        ]
-
-        symbol_wins = sum(
-            item["settlement_outcome"] == "WIN"
-            for item in symbol_settled
-        )
-
-        symbol_summary[symbol] = {
-            "quotes": len(items),
-            "settled_by_tick_count": len(symbol_settled),
-            "wins": symbol_wins,
-            "losses": len(symbol_settled) - symbol_wins,
-            "date_expiry_epoch_matches": sum(
-                item["date_expiry_epoch_tick_status"] == "MATCH"
-                for item in symbol_settled
-            ),
-            "date_expiry_epoch_offsets": sum(
-                item["date_expiry_epoch_tick_status"] == "TIME_OFFSET"
-                for item in symbol_settled
-            ),
-        }
-
-    return {
+    summary = {
         "generated_at_utc": datetime.now(
             timezone.utc
         ).isoformat(),
-        "engine": "D.A.T.E. Proposal Outcome Evaluator",
-        "phase": "5B — Tick-count alignment",
+        "phase": "5C — Proposal Proxy Research",
         "quotes_loaded": len(results),
-        "settled_by_tick_count": len(settled),
-        "pending_tick_coverage": counts["PENDING_TICK_COVERAGE"],
-        "entry_not_verified": counts["ENTRY_NOT_VERIFIED"],
-        "ambiguous_tick_sequences": counts["AMBIGUOUS_TICK_SEQUENCE"],
-        "unsupported_duration_units": counts["UNSUPPORTED_DURATION_UNIT"],
-        "settlement_rules_not_confirmed": counts["RULE_NOT_CONFIRMED"],
-        "directional_wins": wins,
-        "directional_losses": losses,
-        "directional_win_rate_percent": (
-            round(100 * wins / len(settled), 4)
-            if settled else None
+        "proxy_sequences_complete": len(complete),
+        "proxy_wins": wins,
+        "proxy_losses": losses,
+        "proxy_win_rate_percent": (
+            round(100 * wins / len(complete), 4)
+            if complete else None
         ),
-        "quotes_with_hypothetical_pnl": len(pnl_rows),
-        "hypothetical_net_on_matched_quotes": (
-            round(hypothetical_net, 8)
-            if pnl_rows else None
-        ),
-        "entry_tick_matches": sum(
-            item["entry_tick_status"] == "MATCH"
-            for item in results
-        ),
-        "quote_source_metadata": quote_metadata,
+        "status_counts": dict(sorted(by_status.items())),
+        "quote_source_metadata": quote_stats,
         "tick_archive_scan": tick_stats,
-        "per_symbol": symbol_summary,
+        "per_symbol": {},
+        "entry_is_verified_contract_entry": False,
+        "outcomes_are_verified_contract_outcomes": False,
+        "hypothetical_pnl_calculated": False,
         "authenticated": False,
         "new_deriv_requests": 0,
         "buy_calls": 0,
@@ -552,108 +478,83 @@ def summarize(results, quote_metadata, tick_stats):
         "execution_enabled": False,
         "read_only": True,
         "methodology": (
-            "Tick-duration contracts are reconstructed by counting "
-            "the specified number of subsequent archived ticks after "
-            "the exact entry spot_time. date_expiry is retained as a "
-            "separate timestamp cross-check. Ambiguous or unavailable "
-            "ticks are not substituted or interpolated."
+            "The proposal spot and spot_time are used only as a "
+            "historical reference anchor. The evaluator checks the "
+            "next N archived timestamp events as a proxy sequence, "
+            "where N is the requested tick duration. It rejects "
+            "sequences containing intervals longer than the nominal "
+            "symbol cadence. This is not an executed-contract "
+            "reconstruction."
         ),
         "important_note": (
-            "Historical reconstruction only. This is not a record of "
-            "executed contracts and does not establish profitability, "
-            "future performance, or executable prices."
+            "Deriv defines a Digital Options entry spot as the next "
+            "tick after its servers process the contract. A proposal "
+            "quote does not establish that processing event. Results "
+            "are research proxies only; no executed entry, settlement, "
+            "or realized profit is established."
         ),
     }
 
-
-def write_reports(results, summary):
-    REPORT_ROOT.mkdir(parents=True, exist_ok=True)
-
-    json_path = REPORT_ROOT / "proposal_outcomes_latest.json"
-    csv_path = REPORT_ROOT / "proposal_outcomes_latest.csv"
-
-    with json_path.open("w", encoding="utf-8") as handle:
-        json.dump(
-            {"summary": summary, "results": results},
-            handle,
-            indent=2,
-            allow_nan=False,
+    for symbol, rows in sorted(by_symbol.items()):
+        symbol_complete = [
+            row for row in rows
+            if row["proxy_status"] == "PROXY_SEQUENCE_COMPLETE"
+        ]
+        symbol_wins = sum(
+            row["proxy_directional_result"] == "PROXY_WIN"
+            for row in symbol_complete
         )
 
+        summary["per_symbol"][symbol] = {
+            "quotes": len(rows),
+            "complete_proxy_sequences": len(symbol_complete),
+            "proxy_wins": symbol_wins,
+            "proxy_losses": (
+                len(symbol_complete) - symbol_wins
+            ),
+            "sequence_gap_cases": sum(
+                row["proxy_status"] == "GAP_IN_PROXY_SEQUENCE"
+                for row in rows
+            ),
+        }
+
+    REPORT_ROOT.mkdir(parents=True, exist_ok=True)
+
+    json_path = REPORT_ROOT / "proposal_proxy_latest.json"
+    csv_path = REPORT_ROOT / "proposal_proxy_latest.csv"
+
+    with json_path.open("w", encoding="utf-8") as handle:
+        json.dump(summary, handle, indent=2, allow_nan=False)
+
     fields = [
-        "proposal_id",
-        "source_file",
-        "symbol",
-        "contract_type",
-        "duration",
-        "duration_unit",
-        "currency",
-        "stake_amount",
-        "ask_price",
-        "payout",
-        "entry_spot",
-        "entry_epoch",
-        "entry_utc",
-        "entry_tick_price",
-        "entry_tick_status",
-        "expiry_epoch",
-        "date_expiry_utc",
-        "settlement_tick_number",
-        "settlement_tick_epoch",
-        "settlement_tick_utc",
-        "settlement_tick_price",
-        "settlement_time_offset_seconds",
-        "date_expiry_epoch_tick_status",
-        "settlement_status",
-        "price_change",
-        "price_change_percent",
-        "directional_outcome",
-        "settlement_outcome",
-        "settlement_rule_source",
-        "gross_payout_if_won",
-        "net_result_if_won",
-        "net_result_if_lost",
-        "longcode",
+        "source_file", "symbol", "contract_type", "duration",
+        "proposal_spot", "proposal_spot_time",
+        "proposal_spot_archive_status",
+        "proxy_settlement_epoch", "proxy_settlement_price",
+        "proxy_tick_number", "proxy_expiry_offset_seconds",
+        "proxy_direction", "proxy_directional_result",
+        "proxy_status", "sequence_gap_count",
+        "largest_sequence_interval_seconds", "outcome_type",
     ]
 
     with csv_path.open(
-        "w", newline="", encoding="utf-8"
+        "w", encoding="utf-8", newline=""
     ) as handle:
         writer = csv.DictWriter(
-            handle,
-            fieldnames=fields,
-            extrasaction="ignore",
+            handle, fieldnames=fields, extrasaction="ignore"
         )
         writer.writeheader()
         writer.writerows(results)
 
     log("========================================")
-    log("D.A.T.E. PHASE 5B — TICK COUNT RESULTS")
+    log("D.A.T.E. PHASE 5C — PROXY RESEARCH RESULTS")
     log(json.dumps(summary, indent=2))
-    log("Reports saved to reports/proposal_outcomes/.")
+    log("Reports saved to reports/proposal_outcomes/")
 
-
-def main():
-    log("Loading archived proposal quotes...")
-    quotes, quote_metadata = load_quotes()
-
-    log(f"Loaded {len(quotes)} successful quotes.")
-    log("Loading and aligning archived tick events...")
-
-    timelines, tick_stats = load_tick_events()
-
-    results = [
-        classify_quote(quote, timelines)
-        for quote in quotes
-    ]
-
-    summary = summarize(
-        results,
-        quote_metadata,
-        tick_stats,
-    )
-
-    write_reports(results, summary)
+    if not complete:
+        raise SystemExit(
+            "No complete proxy sequences. Review archive coverage."
+        )
 
 
 if __name__ == "__main__":
