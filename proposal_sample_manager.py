@@ -5,19 +5,11 @@ D.A.T.E. Phase 5D — Proposal Sample Manager.
 
 Read-only research data manager.
 
-Reads:
-- Timestamped proposal quote JSON snapshots.
-- Compressed historical tick archive batches.
-
-Produces:
-- Chronologically grouped research samples.
-- Duplicate and malformed-record accounting.
-- Per-symbol tick archive coverage.
-- Time-ordered training/testing partitions.
-- A small temporal embargo at each partition boundary.
-
-This script does not connect to Deriv, authenticate, request proposals,
-calculate trading profitability, or execute trades.
+Rules:
+- Fewer than 30 observations per group: COLLECTION_ONLY.
+- At least 30: chronological 70/30 split with boundary embargo.
+- No proposal requests, authentication, profitability evaluation,
+  or trading execution.
 """
 
 import csv
@@ -56,8 +48,8 @@ NOMINAL_INTERVAL = {
     "R_50": 2,
 }
 
+MINIMUM_GROUP_SAMPLES = 30
 TRAIN_FRACTION = 0.70
-MAX_DURATION_TICKS = 10
 
 
 def utc_now():
@@ -198,9 +190,6 @@ def load_quote_samples():
 
             duration = int(duration)
 
-            # Same symbol, contract, duration and reference timestamp
-            # represents the same observation, even if it appears in
-            # more than one snapshot.
             key = (
                 symbol,
                 contract_type,
@@ -252,7 +241,6 @@ def load_quote_samples():
     )
 
     stats["valid_unique_samples"] = len(samples)
-
     return samples, stats
 
 
@@ -289,7 +277,6 @@ def audit_tick_archive():
                 path, "rt", encoding="utf-8", newline=""
             ) as handle:
                 reader = csv.DictReader(handle)
-
                 required = {"symbol", "epoch", "price"}
 
                 if (
@@ -345,6 +332,7 @@ def audit_tick_archive():
             OSError,
             EOFError,
             gzip.BadGzipFile,
+            csv.Error,
         ) as exc:
             log(f"WARNING: Cannot read tick batch {path}: {exc}")
 
@@ -412,53 +400,59 @@ def make_chronological_groups(samples):
         )
 
         count = len(rows)
-        split_index = int(count * TRAIN_FRACTION)
-
-        # Keep at least one sample in each partition where possible.
-        if count >= 2:
-            split_index = max(1, min(count - 1, split_index))
-        else:
-            split_index = count
-
-        test_start_epoch = (
-            rows[split_index]["requested_at_epoch"]
-            if split_index < count else None
-        )
-
-        embargo_seconds = (
-            duration * NOMINAL_INTERVAL[symbol]
-        )
+        group_key = f"{symbol}|{contract_type}|{duration}t"
+        embargo_seconds = duration * NOMINAL_INTERVAL[symbol]
 
         training = []
-        purged = []
         testing = []
+        purged = []
 
-        for index, row in enumerate(rows):
-            row = dict(row)
-            row["sample_group"] = (
-                f"{symbol}|{contract_type}|{duration}t"
-            )
+        if count < MINIMUM_GROUP_SAMPLES:
+            # Do not create misleading train/test partitions.
+            for row in rows:
+                item = dict(row)
+                item["sample_group"] = group_key
+                item["partition"] = "COLLECTION_ONLY"
+                partitioned_samples.append(item)
 
-            if index < split_index:
-                estimated_end = (
-                    row["proposal_spot_time"] + embargo_seconds
-                )
+            research_status = "COLLECTION_ONLY"
+            split_index = None
+            test_start_epoch = None
 
-                if (
-                    test_start_epoch is not None
-                    and estimated_end >= test_start_epoch
-                ):
-                    row["partition"] = "PURGED_BOUNDARY_EMBARGO"
-                    purged.append(row)
+        else:
+            split_index = int(count * TRAIN_FRACTION)
+            split_index = max(1, min(count - 1, split_index))
+
+            test_start_epoch = rows[split_index][
+                "requested_at_epoch"
+            ]
+
+            for index, row in enumerate(rows):
+                item = dict(row)
+                item["sample_group"] = group_key
+
+                if index < split_index:
+                    estimated_end = (
+                        item["proposal_spot_time"] + embargo_seconds
+                    )
+
+                    if estimated_end >= test_start_epoch:
+                        item["partition"] = (
+                            "PURGED_BOUNDARY_EMBARGO"
+                        )
+                        purged.append(item)
+                    else:
+                        item["partition"] = "TRAIN"
+                        training.append(item)
                 else:
-                    row["partition"] = "TRAIN"
-                    training.append(row)
+                    item["partition"] = "TEST"
+                    testing.append(item)
 
-            else:
-                row["partition"] = "TEST"
-                testing.append(row)
+                partitioned_samples.append(item)
 
-            partitioned_samples.append(row)
+            research_status = (
+                "PARTITIONED_FOR_FURTHER_REVIEW"
+            )
 
         first_time = rows[0]["requested_at_epoch"]
         last_time = rows[-1]["requested_at_epoch"]
@@ -468,9 +462,13 @@ def make_chronological_groups(samples):
             "contract_type": contract_type,
             "duration_ticks": duration,
             "total_unique_samples": count,
+            "minimum_samples_required": MINIMUM_GROUP_SAMPLES,
             "training_samples": len(training),
             "testing_samples": len(testing),
             "purged_boundary_samples": len(purged),
+            "collection_only_samples": (
+                count if count < MINIMUM_GROUP_SAMPLES else 0
+            ),
             "first_observation_utc": datetime.fromtimestamp(
                 first_time, timezone.utc
             ).isoformat(),
@@ -484,15 +482,9 @@ def make_chronological_groups(samples):
                 if test_start_epoch is not None else None
             ),
             "embargo_seconds": embargo_seconds,
-            "chronological_split": True,
-            "group_key": (
-                f"{symbol}|{contract_type}|{duration}t"
-            ),
-            "research_status": (
-                "SAMPLE_COLLECTION_IN_PROGRESS"
-                if count < 30
-                else "SAMPLE_AVAILABLE_FOR_FURTHER_REVIEW"
-            ),
+            "chronological_split": split_index is not None,
+            "group_key": group_key,
+            "research_status": research_status,
         })
 
     return reports, partitioned_samples
@@ -509,7 +501,7 @@ def main():
 
     tick_coverage, tick_stats = audit_tick_archive()
 
-    log("Building chronological sample groups...")
+    log("Building sample groups and applying minimum sample gate...")
 
     group_reports, partitioned_samples = (
         make_chronological_groups(samples)
@@ -523,6 +515,19 @@ def main():
     )
     total_purged = sum(
         row["purged_boundary_samples"] for row in group_reports
+    )
+    collection_only = sum(
+        row["collection_only_samples"] for row in group_reports
+    )
+
+    collection_only_groups = sum(
+        row["research_status"] == "COLLECTION_ONLY"
+        for row in group_reports
+    )
+
+    partitioned_groups = sum(
+        row["research_status"] == "PARTITIONED_FOR_FURTHER_REVIEW"
+        for row in group_reports
     )
 
     summary = {
@@ -540,30 +545,38 @@ def main():
         "tick_archive": tick_stats,
         "unique_quote_observations": len(samples),
         "sample_groups": len(group_reports),
+        "minimum_samples_required_per_group": MINIMUM_GROUP_SAMPLES,
+        "training_fraction_target": TRAIN_FRACTION,
         "training_samples": total_train,
         "testing_samples": total_test,
         "purged_boundary_samples": total_purged,
-        "training_fraction_target": TRAIN_FRACTION,
+        "collection_only_samples": collection_only,
+        "collection_only_groups": collection_only_groups,
+        "partitioned_groups": partitioned_groups,
         "chronological_partitioning": True,
         "boundary_embargo_enabled": True,
         "tick_archive_coverage_by_symbol": tick_coverage,
         "group_reports": group_reports,
         "methodology": (
             "Observations are deduplicated by symbol, contract type, "
-            "duration and proposal spot timestamp. Each group is sorted "
-            "chronologically and split into earlier training and later "
-            "testing observations. Training observations whose estimated "
-            "duration window reaches the first testing observation are "
-            "purged as a boundary embargo. This is a data organization "
-            "step, not a strategy validation or profitability test."
+            "duration and proposal spot timestamp. Groups with fewer "
+            "than the configured minimum remain COLLECTION_ONLY; "
+            "no training/testing split is created. Groups meeting the "
+            "minimum are sorted chronologically and divided into earlier "
+            "training and later testing observations. Training observations "
+            "whose estimated duration window reaches the first testing "
+            "observation are purged as a boundary embargo. This is a data "
+            "organization gate, not strategy validation."
         ),
         "limitations": [
+            "The 30-observation threshold is an operational minimum, "
+            "not proof of statistical adequacy.",
             "Proposal spot is not a verified executed contract entry.",
             "Proposal proxy outcomes are not actual contract outcomes.",
             "The nominal tick cadence is an archive screening assumption.",
             "A clean archive does not prove every market tick was captured.",
             "Small samples must not be interpreted as statistical evidence.",
-            "The partition does not remove all possible market dependence.",
+            "Chronological partitioning does not remove all market dependence.",
             "No strategy performance or profitability is established.",
         ],
     }
@@ -582,9 +595,11 @@ def main():
         "contract_type",
         "duration_ticks",
         "total_unique_samples",
+        "minimum_samples_required",
         "training_samples",
         "testing_samples",
         "purged_boundary_samples",
+        "collection_only_samples",
         "first_observation_utc",
         "last_observation_utc",
         "test_start_utc",
@@ -640,6 +655,10 @@ def main():
     log(json.dumps({
         "unique_quote_observations": len(samples),
         "sample_groups": len(group_reports),
+        "minimum_samples_required_per_group": MINIMUM_GROUP_SAMPLES,
+        "collection_only_groups": collection_only_groups,
+        "partitioned_groups": partitioned_groups,
+        "collection_only_samples": collection_only,
         "training_samples": total_train,
         "testing_samples": total_test,
         "purged_boundary_samples": total_purged,
