@@ -7,7 +7,7 @@ on:
     - cron: "17 * * * *"
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: date-proposal-quote-collection
@@ -16,31 +16,100 @@ concurrency:
 jobs:
   collect-proposal-quotes:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
-      - name: Checkout repository
+      - name: Checkout engine repository
         uses: actions/checkout@v4
+        with:
+          ref: main
+          path: engine
+
+      - name: Checkout research archive
+        id: archive_checkout
+        uses: actions/checkout@v4
+        with:
+          ref: research-data
+          path: archive
+          token: ${{ github.token }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: "pip"
+          cache: pip
+          cache-dependency-path: engine/requirements.txt
 
       - name: Install dependencies
+        working-directory: engine
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
       - name: Collect Deriv proposal quotes
+        id: collect
+        working-directory: engine
         run: python -u proposal_quote_collector.py
+
+      - name: Archive timestamped quote snapshots
+        if: always() && steps.archive_checkout.outcome == 'success' && steps.collect.outcome != 'skipped'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          shopt -s nullglob
+
+          json_files=(engine/reports/proposal_quotes/proposal_quotes_[0-9]*.json)
+          csv_files=(engine/reports/proposal_quotes/proposal_quotes_[0-9]*.csv)
+
+          if [ "${#json_files[@]}" -eq 0 ] || [ "${#csv_files[@]}" -eq 0 ]; then
+            echo "No timestamped JSON/CSV quote snapshots found."
+            exit 1
+          fi
+
+          for json_file in "${json_files[@]}"; do
+            base="$(basename "$json_file")"
+
+            if [[ ! "$base" =~ ^proposal_quotes_([0-9]{4})([0-9]{2})[0-9]{2}T ]]; then
+              echo "Unexpected snapshot filename: $base"
+              exit 1
+            fi
+
+            month="${BASH_REMATCH[1]}-${BASH_REMATCH[2]}"
+            csv_file="engine/reports/proposal_quotes/${base%.json}.csv"
+
+            if [ ! -f "$csv_file" ]; then
+              echo "Matching CSV snapshot is missing for $base"
+              exit 1
+            fi
+
+            destination="archive/proposal_quotes/${month}"
+            mkdir -p "$destination"
+
+            cp "$json_file" "$destination/"
+            cp "$csv_file" "$destination/"
+
+            echo "Archived $base and its CSV snapshot."
+          done
+
+          git -C archive config user.name "github-actions[bot]"
+          git -C archive config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git -C archive add proposal_quotes/
+
+          if git -C archive diff --cached --quiet; then
+            echo "No new quote snapshots to commit."
+          else
+            git -C archive commit -m "Archive Deriv proposal quotes"
+            git -C archive push origin research-data
+            echo "Quote snapshots committed to research-data."
+          fi
 
       - name: Upload proposal quote reports
         uses: actions/upload-artifact@v4
         if: always()
         with:
           name: date-proposal-quote-report
-          path: reports/proposal_quotes/
+          path: engine/reports/proposal_quotes/
           if-no-files-found: warn
           retention-days: 30
