@@ -109,10 +109,14 @@ def process(symbol, rows):
     c2=int((n-1)*VALIDATION_FRACTION)
     raw=[]; baseline=defaultdict(list); event_values=defaultdict(list)
     last_kept={}
+    previous_partition=None
     candidate_count=0; gap_skips=0; eligible=0
     # The last 20% is never inspected for signals or outcomes.
     for i in range(LOOKBACK,c2):
         partition="DISCOVERY" if i<c1 else "VALIDATION"
+        if partition != previous_partition:
+            last_kept.clear()  # never let a discovery cluster suppress validation
+            previous_partition=partition
         part_end=c1 if partition=="DISCOVERY" else c2
         if any(epochs[j]-epochs[j-1] != 60 for j in range(i-LOOKBACK+1,i+1)):
             gap_skips+=1; continue
