@@ -30,7 +30,7 @@ def read_json(path):
 def valid_ohlc(row):
     v={k:float(row[k]) for k in ("open","high","low","close")}
     if not all(math.isfinite(x) and x>0 for x in v.values()): raise ValueError("non-positive/non-finite OHLC")
-    if v["high"]<max(v.values()) or v["low"]>min(v.values()): raise ValueError("invalid OHLC range")
+    if v["high"] < max(v["open"],v["close"]) or v["low"] > min(v["open"],v["close"]) or v["high"] < v["low"]: raise ValueError("invalid OHLC range")
     return v
 
 def main():
@@ -108,7 +108,7 @@ def main():
     summary["merge_executed"]=True
     (OUT/"phase6f_c5_integration_report.json").write_text(json.dumps(summary,indent=2,sort_keys=True)+"\n",encoding="utf-8")
     with (OUT/"phase6f_c5_integration_manifest.csv").open("w",newline="",encoding="utf-8") as f:
-        w=csv.writer(f); w.writerow(["symbol","candidate_rows_added","archive_rows_before","archive_rows_after","status"])
+        w=csv.writer(f,lineterminator="\\n"); w.writerow(["symbol","candidate_rows_added","archive_rows_before","archive_rows_after","status"])
         for s,x in summary["symbols"].items(): w.writerow([s,x["candidate_rows_added"],x["archive_rows_before"],x["archive_rows_after"],x["status"]])
     print(json.dumps(summary,indent=2))
 if __name__=="__main__": main()
