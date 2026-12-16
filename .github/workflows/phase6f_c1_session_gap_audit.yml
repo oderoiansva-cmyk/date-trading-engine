@@ -1,0 +1,52 @@
+name: D.A.T.E. - Phase 6F-C.1 Session-Aware Gap Audit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: date-phase6fc1-session-gap-audit
+  cancel-in-progress: false
+
+jobs:
+  session-gap-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout engine
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: engine
+      - name: Checkout immutable baseline archive
+        uses: actions/checkout@v4
+        with:
+          ref: research-data
+          path: archive
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install WebSocket client
+        run: python -m pip install websocket-client
+      - name: Re-run isolated seven-day pilot into temporary staging
+        working-directory: engine
+        env:
+          DATE_ARCHIVE_ROOT: ../archive/data
+        run: python -u phase6f_c_backfill_pilot.py
+      - name: Classify gaps without assuming market closures
+        working-directory: engine
+        run: python -u phase6f_c1_session_gap_audit.py
+      - name: Upload diagnostic candidates and session-gap reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: date-phase6f-c1-session-aware-audit
+          path: |
+            engine/reports/phase6f_c/
+            engine/reports/phase6f_c1/
+          if-no-files-found: warn
+          retention-days: 30
