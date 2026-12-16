@@ -1,0 +1,44 @@
+name: D.A.T.E. - Phase 6E Historical Data Sufficiency and Regime Coverage
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: date-phase6e-data-sufficiency
+  cancel-in-progress: false
+
+jobs:
+  phase6e-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout engine
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: engine
+      - name: Checkout historical research archive (read-only)
+        uses: actions/checkout@v4
+        with:
+          ref: research-data
+          path: archive
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Phase 6E data sufficiency audit
+        working-directory: engine
+        env:
+          DATE_ARCHIVE_ROOT: ../archive/data
+        run: python -u phase6e_data_sufficiency.py
+      - name: Upload Phase 6E reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: date-phase6e-data-sufficiency-report
+          path: engine/reports/phase6e/
+          if-no-files-found: warn
+          retention-days: 30
