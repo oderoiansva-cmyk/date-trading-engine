@@ -87,7 +87,7 @@ def main():
             chunks=[]
             cursor=start
             while cursor<end:
-                chunk_end=min(cursor+CHUNK_SECONDS,end)
+                chunk_end=min(cursor+CHUNK_SECONDS-GRANULARITY,end)
                 req={"ticks_history":symbol,"style":"candles",
                      "granularity":GRANULARITY,"start":cursor,
                      "end":chunk_end,"count":1440}
