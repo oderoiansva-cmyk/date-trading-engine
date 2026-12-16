@@ -184,6 +184,10 @@ def main():
             candidates = {cd:0 for cd in COOLDOWNS}
             kept = {cd:0 for cd in COOLDOWNS}
             for i in range(LOOKBACK,c2):
+                # Cooldown clusters must not cross the discovery/validation boundary.
+                # Reset before the first validation bar so discovery triggers cannot suppress validation events.
+                if i == c1:
+                    last_kept = {cd:{} for cd in COOLDOWNS}
                 part = "DISCOVERY" if i<c1 else "VALIDATION"
                 part_end = c1 if part=="DISCOVERY" else c2
                 if i+max(HORIZONS) >= part_end:
@@ -298,7 +302,7 @@ def main():
     disc=[r for r in primary if r["partition"]=="DISCOVERY"]
     valid=[r for r in primary if r["partition"]=="VALIDATION"]
     qualified=[r for r in stability if r["meets_predeclared_candidate_rule"]]
-    report={"engine":"D.A.T.E. Phase 6C Statistical Robustness and Candidate Qualification","version":"1.00",
+    report={"engine":"D.A.T.E. Phase 6C Statistical Robustness and Candidate Qualification","version":"1.01",
       "generated_at_utc":datetime.now(timezone.utc).isoformat(),
       "safety":{"read_only":True,"authentication":False,"trading_operations":"NONE","external_transmission":False,
         "archive_modified":False,"blind_holdout":"SEALED_NOT_READ; final 20% is excluded from signals, outcomes, reports and tests"},
