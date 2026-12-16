@@ -1,0 +1,49 @@
+name: D.A.T.E. - Phase 6A Historical Market Behaviour Discovery
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: date-phase6a-market-behaviour
+  cancel-in-progress: false
+
+jobs:
+  phase6a-discovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout engine
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: engine
+
+      - name: Checkout historical research archive (read-only)
+        uses: actions/checkout@v4
+        with:
+          ref: research-data
+          path: archive
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run Phase 6A historical behaviour discovery
+        working-directory: engine
+        env:
+          DATE_ARCHIVE_ROOT: ../archive/data
+        run: python -u phase6a_market_behaviour.py
+
+      - name: Upload Phase 6A research reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: date-phase6a-market-behaviour-report
+          path: engine/reports/phase6a/
+          if-no-files-found: warn
+          retention-days: 30
