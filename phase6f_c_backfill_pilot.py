@@ -81,7 +81,8 @@ def main():
         for symbol in PILOT_SYMBOLS:
             baseline=first_epoch(symbol)
             end=(baseline//GRANULARITY)*GRANULARITY
-            start=end-DAYS*86400-GRANULARITY\n            end=end-GRANULARITY
+            start=end-DAYS*86400+GRANULARITY
+            end=end-GRANULARITY
             all_rows=[]
             errors=[]
             chunks=[]
@@ -115,7 +116,7 @@ def main():
                     all_rows.extend(chunk_rows)
                 except Exception as e:
                     errors.append({"start_utc":iso(cursor),"end_utc":iso(chunk_end),"error":str(e)})
-                cursor=chunk_end
+                cursor=chunk_end+GRANULARITY
                 time.sleep(PAUSE)
             counts={}
             for row in all_rows: counts[row["epoch"]]=counts.get(row["epoch"],0)+1
