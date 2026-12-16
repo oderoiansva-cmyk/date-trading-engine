@@ -1,0 +1,44 @@
+name: D.A.T.E. - Phase 6D Market Behaviour Feature Discovery
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: date-phase6d-feature-discovery
+  cancel-in-progress: false
+
+jobs:
+  phase6d-discovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout engine
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: engine
+      - name: Checkout historical research archive (read-only)
+        uses: actions/checkout@v4
+        with:
+          ref: research-data
+          path: archive
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Phase 6D feature interaction discovery
+        working-directory: engine
+        env:
+          DATE_ARCHIVE_ROOT: ../archive/data
+        run: python -u phase6d_feature_discovery.py
+      - name: Upload Phase 6D reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: date-phase6d-feature-discovery-report
+          path: engine/reports/phase6d/
+          if-no-files-found: warn
+          retention-days: 30
