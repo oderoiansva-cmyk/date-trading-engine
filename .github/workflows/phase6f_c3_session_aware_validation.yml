@@ -1,0 +1,58 @@
+name: D.A.T.E. - Phase 6F-C.3 Session-Aware Candidate Validation
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'phase6f_c3_session_aware_validation.py'
+      - '.github/workflows/phase6f_c3_session_aware_validation.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: date-phase6fc3-session-aware-validation
+  cancel-in-progress: false
+
+jobs:
+  validate-candidates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout engine
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: engine
+          persist-credentials: false
+      - name: Checkout immutable baseline archive
+        uses: actions/checkout@v4
+        with:
+          ref: research-data
+          path: archive
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install WebSocket client
+        run: python -m pip install websocket-client
+      - name: Rebuild isolated candidate staging
+        working-directory: engine
+        env:
+          DATE_ARCHIVE_ROOT: ../archive/data
+        run: python -u phase6f_c_backfill_pilot.py
+      - name: Validate candidates against published daily sessions
+        working-directory: engine
+        run: python -u phase6f_c3_session_aware_validation.py
+      - name: Upload candidates, raw schedules and validation report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: date-phase6f-c3-session-aware-validation
+          path: |
+            engine/reports/phase6f_c/
+            engine/reports/phase6f_c3/
+          if-no-files-found: warn
+          retention-days: 90
