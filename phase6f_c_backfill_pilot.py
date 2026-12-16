@@ -81,7 +81,7 @@ def main():
         for symbol in PILOT_SYMBOLS:
             baseline=first_epoch(symbol)
             end=(baseline//GRANULARITY)*GRANULARITY
-            start=end-DAYS*86400
+            start=end-DAYS*86400-GRANULARITY\n            end=end-GRANULARITY
             all_rows=[]
             errors=[]
             chunks=[]
