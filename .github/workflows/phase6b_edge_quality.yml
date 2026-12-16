@@ -1,0 +1,44 @@
+name: D.A.T.E. - Phase 6B Historical Edge Quality Audit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: date-phase6b-edge-quality
+  cancel-in-progress: false
+
+jobs:
+  phase6b-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout engine
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: engine
+      - name: Checkout historical research archive (read-only)
+        uses: actions/checkout@v4
+        with:
+          ref: research-data
+          path: archive
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Phase 6B historical edge quality audit
+        working-directory: engine
+        env:
+          DATE_ARCHIVE_ROOT: ../archive/data
+        run: python -u phase6b_edge_quality.py
+      - name: Upload Phase 6B reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: date-phase6b-edge-quality-report
+          path: engine/reports/phase6b/
+          if-no-files-found: warn
+          retention-days: 30
