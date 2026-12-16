@@ -2,6 +2,11 @@ name: D.A.T.E. - Phase 6F-C.2 WLDAUD Trading Schedule Verification
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'phase6f_c2_trading_schedule_probe.py'
+      - '.github/workflows/phase6f_c2_trading_schedule_probe.yml'
 
 permissions:
   contents: read
