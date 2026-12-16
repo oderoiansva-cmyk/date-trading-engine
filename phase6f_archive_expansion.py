@@ -150,7 +150,8 @@ def main():
     report={
       "engine":"D.A.T.E. Phase 6F Historical Archive Expansion & Collection Plan",
       "version":"1.00","generated_at_utc":datetime.now(timezone.utc).isoformat(),
-      "archive_root":str(ARCHIVE_ROOT),\n      "baseline_archive_commit":os.environ.get("DATE_ARCHIVE_COMMIT","NOT_PROVIDED"),
+      "archive_root":str(ARCHIVE_ROOT),
+      "baseline_archive_commit":os.environ.get("DATE_ARCHIVE_COMMIT","NOT_PROVIDED"),
       "safety":{"read_only":True,"network_calls":0,"authentication":False,
         "trading_operations":"NONE","external_transmission":False,"archive_modified":False,
         "analysis_scope":"First 80% of each symbol's chronological CSV rows only",
