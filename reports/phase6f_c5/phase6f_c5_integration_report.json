@@ -1,0 +1,46 @@
+{
+  "merge_executed": true,
+  "phase": "6F-C.5",
+  "safety": {
+    "authentication": false,
+    "external_transmission": false,
+    "trading_operations": "NONE"
+  },
+  "summary": {
+    "candidate_rows_added": 27176,
+    "post_merge_checks": "PASS",
+    "symbols_integrated": 3
+  },
+  "symbols": {
+    "1HZ100V": {
+      "archive_rows_after": 21896,
+      "archive_rows_before": 11816,
+      "candidate_rows_added": 10080,
+      "first_added_epoch": 1796124000,
+      "last_added_epoch": 1796728740,
+      "sha256_after": "89107a7aef071dcc5d4046b9095069e72d6004114117e5ce160e58f27297cb04",
+      "sha256_before": "d253d21b055c92571eb812b9ec987159e00829577abe147f132509f3029d1fed",
+      "status": "PASS"
+    },
+    "R_100": {
+      "archive_rows_after": 21895,
+      "archive_rows_before": 11815,
+      "candidate_rows_added": 10080,
+      "first_added_epoch": 1796124060,
+      "last_added_epoch": 1796728800,
+      "sha256_after": "86ab5dea8cba29473689576d6422f59631f17d4da62fad09dd859d321731c686",
+      "sha256_before": "ec642af8f4771138f1472af8187596fb6f83dcd1e5fcdfa4606b9dc52f744b04",
+      "status": "PASS"
+    },
+    "WLDAUD": {
+      "archive_rows_after": 15767,
+      "archive_rows_before": 8751,
+      "candidate_rows_added": 7016,
+      "first_added_epoch": 1796124060,
+      "last_added_epoch": 1796728800,
+      "sha256_after": "a5621e587e1c27fd5cfce78c9c3d9bd5e2996cc755256ffc7c28bdbeff09aeb1",
+      "sha256_before": "5f21df657004e3989d588b3521a40b702405b75c9134bb71d4446b36d6bdf6bf",
+      "status": "PASS"
+    }
+  }
+}
