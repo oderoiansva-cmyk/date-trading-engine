@@ -148,7 +148,8 @@ def write_csv(path, rows):
     if not rows:
         return
     with open(path,"w",newline="",encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        fieldnames = list(dict.fromkeys(key for row in rows for key in row.keys()))
+        writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="raise")
         writer.writeheader()
         writer.writerows(rows)
 
