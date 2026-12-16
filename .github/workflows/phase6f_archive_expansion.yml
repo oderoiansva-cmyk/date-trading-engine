@@ -1,0 +1,49 @@
+name: D.A.T.E. - Phase 6F Historical Archive Expansion Plan
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: date-phase6f-archive-expansion-plan
+  cancel-in-progress: false
+
+jobs:
+  phase6f-plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout engine
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: engine
+      - name: Checkout historical archive read-only
+        uses: actions/checkout@v4
+        with:
+          ref: research-data
+          path: archive
+          persist-credentials: false
+      - name: Record immutable baseline commit
+        working-directory: archive
+        run: echo "DATE_ARCHIVE_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Phase 6F collection planning audit
+        working-directory: engine
+        env:
+          DATE_ARCHIVE_ROOT: ../archive/data
+          DATE_ARCHIVE_COMMIT: ${{ env.DATE_ARCHIVE_COMMIT }}
+        run: python -u phase6f_archive_expansion.py
+      - name: Upload Phase 6F plan and baseline manifest
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: date-phase6f-archive-expansion-plan
+          path: engine/reports/phase6f/
+          if-no-files-found: warn
+          retention-days: 30
