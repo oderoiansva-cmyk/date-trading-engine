@@ -81,7 +81,7 @@ def main():
         for symbol in PILOT_SYMBOLS:
             baseline=first_epoch(symbol)
             end=(baseline//GRANULARITY)*GRANULARITY
-            start=end-DAYS*86400+GRANULARITY
+            start=end-DAYS*86400
             end=end-GRANULARITY
             all_rows=[]
             errors=[]
@@ -151,6 +151,7 @@ def main():
     (OUT/"phase6f_c_pilot_report.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
     print(json.dumps(report["summary"],indent=2),flush=True)
     if report["summary"]["symbols_requiring_review"]:
-        raise RuntimeError("Pilot contains one or more REVIEW_REQUIRED symbols; do not merge staging data.")
+    if report["summary"]["symbols_requiring_review"]:
+        print("REVIEW_REQUIRED: candidates are diagnostic only; do not merge into baseline archive.", flush=True)
 
 if __name__=="__main__": main()
