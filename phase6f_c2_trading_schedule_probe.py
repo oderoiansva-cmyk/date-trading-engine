@@ -32,7 +32,7 @@ def iso_now():
 def find_symbol_entries(node, path=()):
     found = []
     if isinstance(node, dict):
-        if node.get("symbol") == SYMBOL:
+        if node.get("symbol") == SYMBOL or node.get("underlying_symbol") == SYMBOL:
             found.append({"hierarchy": list(path), "entry": node})
         for key, value in node.items():
             next_path = path + (f"{key}={value}" if key in ("name", "market", "submarket") and isinstance(value, (str, int)) else str(key),)
