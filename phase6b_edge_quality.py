@@ -228,7 +228,7 @@ def main():
     report={"engine":"D.A.T.E. Phase 6B Historical Edge Quality Audit","version":"1.00",
       "generated_at_utc":datetime.now(timezone.utc).isoformat(),
       "safety":{"read_only":True,"authentication":False,"trading_operations":"NONE","external_transmission":False,
-                "archive_modified":False,"blind_holdout":"RESERVED_NOT_READ_OR_EVALUATED"},
+                "archive_modified":False,"blind_holdout":"RESERVED_NOT_EVALUATED; rows are loaded only to establish chronological partition boundaries"},
       "method":{"source":"Immutable one-minute OHLC archive; Phase 6A signal definitions reconstructed independently",
         "chronological_partitions":"First 60% discovery; next 20% validation; final 20% untouched blind holdout",
         "boundary_rule":"Only evaluate timestamps where the longest 50-minute outcome remains inside the current partition",
