@@ -1,0 +1,40 @@
+name: D.A.T.E. - Phase 6F-C.2 WLDAUD Trading Schedule Verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: date-phase6fc2-trading-schedule
+  cancel-in-progress: false
+
+jobs:
+  schedule-verification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout engine
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: engine
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install WebSocket client
+        run: python -m pip install websocket-client
+      - name: Query Deriv public trading schedule
+        working-directory: engine
+        run: python -u phase6f_c2_trading_schedule_probe.py
+      - name: Upload raw schedule evidence and report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: date-phase6f-c2-wldaud-trading-schedule
+          path: engine/reports/phase6f_c2/
+          if-no-files-found: error
+          retention-days: 90
