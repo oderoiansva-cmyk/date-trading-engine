@@ -151,7 +151,6 @@ def main():
     (OUT/"phase6f_c_pilot_report.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
     print(json.dumps(report["summary"],indent=2),flush=True)
     if report["summary"]["symbols_requiring_review"]:
-    if report["summary"]["symbols_requiring_review"]:
         print("REVIEW_REQUIRED: candidates are diagnostic only; do not merge into baseline archive.", flush=True)
 
 if __name__=="__main__": main()
