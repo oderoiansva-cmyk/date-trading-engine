@@ -1,0 +1,50 @@
+name: D.A.T.E. - Phase 6F-C.5 Controlled Archive Integration
+
+on:
+  push:
+    branches:
+      - archive/phase6f-c-approved-integration-2026-12-16
+    paths:
+      - '.github/workflows/phase6f_c5_controlled_archive_integration.yml'
+      - 'phase6f_c5_controlled_archive_integration.py'
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: date-phase6fc5-controlled-integration
+  cancel-in-progress: false
+
+jobs:
+  controlled-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout approved archive snapshot branch
+        uses: actions/checkout@v4
+        with:
+          ref: archive/phase6f-c-approved-integration-2026-12-16
+          fetch-depth: 0
+          persist-credentials: true
+      - name: Confirm archive data unchanged from audited revision
+        run: |
+          git diff --exit-code ceaa0f34d2d0be0dcec258770b4e3ebe0fc31c39 HEAD -- data/
+      - name: Download exact C.4 evidence artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: date-phase6f-c4-archive-integration-readiness
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: 49859781836
+          path: c4-artifact
+      - name: Integrate only audited candidate rows
+        run: python -u phase6f_c5_controlled_archive_integration.py
+      - name: Commit verified archive and integration report
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/2026-12/1HZ100V.csv data/2026-12/R_100.csv data/2026-12/WLDAUD.csv reports/phase6f_c5/
+          git diff --cached --check
+          git commit -m "Integrate validated Phase 6F-C historical candles"
+          git push origin HEAD:archive/phase6f-c-approved-integration-2026-12-16
