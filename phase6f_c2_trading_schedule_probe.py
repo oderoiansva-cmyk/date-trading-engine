@@ -116,11 +116,43 @@ def main():
         client.close()
 
     total_matches = sum(x["symbol_match_count"] for x in report["daily_results"])
+    entries = {
+        item["date_utc"]: item["symbol_entries"][0]["entry"]
+        for item in report["daily_results"] if item["symbol_match_count"] == 1
+    }
+    fri = entries.get("2026-12-04", {})
+    sat = entries.get("2026-12-05", {})
+    sun = entries.get("2026-12-06", {})
+    mon = entries.get("2026-12-07", {})
+    friday_close = (fri.get("times", {}).get("close") or [None])[0]
+    saturday_closed = (sat.get("times", {}).get("open") or [None])[0] == "--" and (sat.get("times", {}).get("close") or [None])[0] == "--"
+    sunday_closed = (sun.get("times", {}).get("open") or [None])[0] == "--" and (sun.get("times", {}).get("close") or [None])[0] == "--"
+    monday_open = (mon.get("times", {}).get("open") or [None])[0]
+    trading_days = fri.get("trading_days", [])
+    gap_matches_schedule = (
+        len(entries) == 4 and friday_close == "20:55:00"
+        and saturday_closed and sunday_closed and monday_open == "00:00:00"
+        and trading_days == ["Mon", "Tue", "Wed", "Thu", "Fri"]
+        and OBSERVED_GAP["missing_minutes"] == 3064
+    )
+    report["schedule_assessment"] = {
+        "instrument_name": fri.get("name"),
+        "underlying_symbol": fri.get("underlying_symbol"),
+        "trading_days": trading_days,
+        "friday_close_utc": friday_close,
+        "saturday_open_close": [sat.get("times", {}).get("open"), sat.get("times", {}).get("close")],
+        "sunday_open_close": [sun.get("times", {}).get("open"), sun.get("times", {}).get("close")],
+        "monday_open_utc": monday_open,
+        "observed_gap_minutes": OBSERVED_GAP["missing_minutes"],
+        "expected_closed_minutes_in_observed_gap": 3064 if gap_matches_schedule else None,
+        "gap_schedule_match": gap_matches_schedule,
+        "interpretation": "ALL_3064_MISSING_MINUTES_FALL_WITHIN_PUBLISHED_CLOSED_PERIOD" if gap_matches_schedule else "UNRESOLVED_REQUIRES_MANUAL_REVIEW"
+    }
     report["summary"] = {
         "dates_queried": len(DATES),
         "dates_with_wldaud_schedule": sum(x["symbol_match_count"] > 0 for x in report["daily_results"]),
         "total_wldaud_schedule_entries": total_matches,
-        "schedule_verification_status": "EVIDENCE_CAPTURED_REQUIRES_REVIEW" if total_matches else "NO_WLDAUD_SCHEDULE_RETURNED",
+        "schedule_verification_status": "EXPECTED_CLOSED_PERIOD_CONFIRMED" if gap_matches_schedule else ("EVIDENCE_CAPTURED_REQUIRES_REVIEW" if total_matches else "NO_WLDAUD_SCHEDULE_RETURNED"),
         "archive_merge_approved": False
     }
     (OUT / "phase6f_c2_schedule_report.json").write_text(
