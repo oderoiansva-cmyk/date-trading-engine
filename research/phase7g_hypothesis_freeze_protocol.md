@@ -74,7 +74,7 @@ Before calculating any holdout outcome, the validation runner must:
 2. Verify the original source SHA-256 for RB100 against the frozen D.1 inventory.
 3. Verify the D.1 prefix count and holdout suffix count against the inventory.
 4. Verify chronological order, one-minute intervals, finite positive OHLC values, and valid OHLC relationships across the file.
-5. Use the prefix only for the fixed 20-bar signal lookback at the boundary; never use prefix rows as holdout events or holdout outcomes.
+5. Use the prefix only to establish the frozen holdout boundary. Use the first 20 holdout candles only as the lookback for the first eligible holdout signal; never use prefix rows as holdout events or holdout outcomes.
 6. Record exact holdout row indices and timestamps only as part of the generated validation report, after the protocol freeze.
 7. Fail closed on any mismatch. Do not repair, interpolate, deduplicate, or silently drop malformed rows.
 8. Keep the archive immutable and do not modify the reserved data.
