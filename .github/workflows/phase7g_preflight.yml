@@ -1,0 +1,41 @@
+name: D.A.T.E. Phase 7G - Preflight (No Holdout Access)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "phase7g_rb100_holdout_validation.py"
+      - "research/phase7g_hypothesis_freeze_protocol.md"
+      - ".github/workflows/phase7g_preflight.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  protocol-and-code-preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout engine code only
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Verify frozen protocol and runner constants
+        run: |
+          test -f research/phase7g_hypothesis_freeze_protocol.md
+          grep -q "Status:\*\* FROZEN" research/phase7g_hypothesis_freeze_protocol.md
+          grep -q "RB100 only" research/phase7g_hypothesis_freeze_protocol.md
+          grep -q "Primary horizon: \*\*5 M1 bars\*\*" research/phase7g_hypothesis_freeze_protocol.md
+          grep -q "Secondary horizon: \*\*15 M1 bars\*\*" research/phase7g_hypothesis_freeze_protocol.md
+          grep -q "more than 60 M1 bars" research/phase7g_hypothesis_freeze_protocol.md
+          grep -q 'PROTOCOL_COMMIT = "41e78ba2479a43c853a7e5260400ce7e8f4f9e4b"' phase7g_rb100_holdout_validation.py
+
+      - name: Compile runner without opening historical data
+        run: python -m py_compile phase7g_rb100_holdout_validation.py
+
+      - name: Confirm no archive checkout or data download is defined
+        run: |
+          ! grep -Eq "actions/checkout.*research-data|download-artifact|research-data/data" .github/workflows/phase7g_preflight.yml
+          echo "Preflight is code/document-only; holdout remains unopened."
