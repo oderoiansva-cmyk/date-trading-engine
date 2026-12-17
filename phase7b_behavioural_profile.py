@@ -86,20 +86,20 @@ for r in eligible:
         elif z:run=1
         else:run=0
         max_run=max(max_run,run); last=z
-    p95=q(absr,.95); p99=q(absr,.99)
+    median_abs=statistics.median(absr) if absr else None\n    p95=q(absr,.95); p99=q(absr,.99)
     profiles.append({
         "symbol":s,"family":fam(s),"prefix_rows":len(bars),"span_days":float(r["prefix_span_days"]),
         "returns_n":len(returns),"positive_return_pct":100*pos/max(1,len(returns)),
         "negative_return_pct":100*neg/max(1,len(returns)),"zero_return_pct":100*zero/max(1,len(returns)),
         "sign_persistence_pct":100*same/max(1,pairs),
         "return_autocorr_lag1":corr_lag1(returns),"absolute_return_autocorr_lag1":corr_lag1(absr),
-        "abs_return_median_pct":statistics.median(absr) if absr else None,
+        "abs_return_median_pct":median_abs,
         "abs_return_p95_pct":p95,"abs_return_p99_pct":p99,"abs_return_max_pct":max(absr) if absr else None,
         "range_median_pct":statistics.median(ranges) if ranges else None,
         "range_p95_pct":q(ranges,.95),"body_efficiency_median":statistics.median(body_eff) if body_eff else None,
         "close_location_median":statistics.median(close_loc) if close_loc else None,
         "max_same_direction_run":max_run,
-        "large_move_count_over_2x_median_abs_return":sum(1 for x in absr if absr and x>2*statistics.median(absr)),
+        "large_move_count_over_2x_median_abs_return":sum(1 for x in absr if median_abs is not None and x>2*median_abs),
         "interpretation":"Descriptive exploration only; no trading edge, expectancy, or profitability tested."
     })
 
