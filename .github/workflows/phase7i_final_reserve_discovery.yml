@@ -1,0 +1,80 @@
+name: D.A.T.E. Phase 7I - Final Reserve-Only Discovery
+
+on:
+  workflow_dispatch:
+    inputs:
+      authorize_final_sweep:
+        description: "Authorize the one final reserve-only discovery sweep; first 80% only"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: date-phase7i-final-reserve-sweep
+  cancel-in-progress: false
+
+jobs:
+  final-reserve-discovery:
+    if: ${{ inputs.authorize_final_sweep == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout frozen Phase 7I engine and protocol
+        uses: actions/checkout@v4
+        with:
+          ref: 5747102ec1f47fa4099b6417e0891ae5049fa47d
+          path: engine
+
+      - name: Verify frozen protocol and runner
+        working-directory: engine
+        run: |
+          test -f research/phase7i_final_reserve_discovery_protocol.md
+          grep -q "Status:\*\* FROZEN BEFORE EXECUTION" research/phase7i_final_reserve_discovery_protocol.md
+          grep -q "first 80% chronological prefix only" research/phase7i_final_reserve_discovery_protocol.md
+          grep -q "128 tests" research/phase7i_final_reserve_discovery_protocol.md
+          grep -q "STOP" research/final_research_stop_go_charter.md
+          python -m py_compile phase7i_final_reserve_discovery.py
+
+      - name: Checkout immutable D.1 archive baseline
+        uses: actions/checkout@v4
+        with:
+          ref: 780a3b43f4b05618d14bbd33e510fd55adcc221b
+          path: research-data
+          fetch-depth: 1
+
+      - name: Download frozen D.1 coverage inventory
+        uses: actions/download-artifact@v4
+        with:
+          name: date-phase6f-archive-expansion-plan
+          path: engine/input/phase6f_d1
+          run-id: 49815754340
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run final reserve-only discovery
+        working-directory: engine
+        env:
+          PHASE7I_INPUT: input/phase6f_d1
+          PHASE7I_ARCHIVE: ../research-data
+          PHASE7I_OUTPUT: reports/phase7i
+        run: python phase7i_final_reserve_discovery.py
+
+      - name: Upload final Phase 7I reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: date-phase7i-final-reserve-discovery
+          path: engine/reports/phase7i/
+          if-no-files-found: error
+          retention-days: 90
+
+  not-authorized:
+    if: ${{ inputs.authorize_final_sweep != true }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Stop without opening archive
+        run: |
+          echo "Phase 7I final sweep was not authorized."
+          echo "No archive rows were read."
