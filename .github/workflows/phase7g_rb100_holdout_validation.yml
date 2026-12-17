@@ -26,7 +26,7 @@ jobs:
       - name: Checkout engine code
         uses: actions/checkout@v4
         with:
-          ref: 5d87b371b6bc8f8efb6e2ba7b2421c575374735b
+          ref: 5471ed55f57a08e63ab91936d67ca9a3702359ba
           path: engine
 
       - name: Verify frozen protocol is present
@@ -36,6 +36,11 @@ jobs:
           grep -q "Status:\*\* FROZEN" research/phase7g_hypothesis_freeze_protocol.md
           grep -q "RB100 only" research/phase7g_hypothesis_freeze_protocol.md
           grep -q "more than 60 M1 bars" research/phase7g_hypothesis_freeze_protocol.md
+          grep -q "41e78ba2479a43c853a7e5260400ce7e8f4f9e4b" phase7g_rb100_holdout_validation.py
+
+      - name: Static syntax check (does not access holdout)
+        working-directory: engine
+        run: python -m py_compile phase7g_rb100_holdout_validation.py
 
       - name: Checkout immutable D.1 archive baseline
         uses: actions/checkout@v4
