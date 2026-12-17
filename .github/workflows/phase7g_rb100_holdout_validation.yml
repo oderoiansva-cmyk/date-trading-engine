@@ -1,0 +1,74 @@
+name: D.A.T.E. Phase 7G - Frozen RB100 Holdout Validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      authorize_holdout:
+        description: "Explicitly authorize opening the reserved final 20% for the frozen one-time test"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  rb100-holdout-validation:
+    if: ${{ inputs.authorize_holdout == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout engine code
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: engine
+
+      - name: Verify frozen protocol is present
+        working-directory: engine
+        run: |
+          test -f research/phase7g_hypothesis_freeze_protocol.md
+          grep -q "Status:\*\* FROZEN" research/phase7g_hypothesis_freeze_protocol.md
+          grep -q "RB100 only" research/phase7g_hypothesis_freeze_protocol.md
+          grep -q "more than 60 M1 bars" research/phase7g_hypothesis_freeze_protocol.md
+
+      - name: Checkout immutable D.1 archive baseline
+        uses: actions/checkout@v4
+        with:
+          ref: 780a3b43f4b05618d14bbd33e510fd55adcc221b
+          path: research-data
+          fetch-depth: 1
+
+      - name: Download frozen D.1 coverage inventory
+        uses: actions/download-artifact@v4
+        with:
+          name: date-phase6f-archive-expansion-plan
+          path: engine/input/phase6f_d1
+          run-id: 49815754340
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run frozen Phase 7G validation
+        working-directory: engine
+        env:
+          PHASE7G_INPUT: input/phase6f_d1
+          PHASE7G_ARCHIVE: ../research-data
+          PHASE7G_OUTPUT: reports/phase7g
+        run: python phase7g_rb100_holdout_validation.py
+
+      - name: Upload Phase 7G reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: date-phase7g-rb100-holdout-validation
+          path: engine/reports/phase7g/
+          if-no-files-found: error
+          retention-days: 30
+
+  holdout-not-authorized:
+    if: ${{ inputs.authorize_holdout != true }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Stop without reading holdout
+        run: |
+          echo "Phase 7G holdout was NOT opened."
+          echo "Set authorize_holdout=true only after protocol and runner review.";
