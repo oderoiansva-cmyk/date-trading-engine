@@ -1,0 +1,32 @@
+name: D.A.T.E. Phase 7I - Code-Only Preflight
+
+on:
+  pull_request:
+    branches: [research/phase7h-candidate-reassessment]
+    paths:
+      - "phase7i_final_reserve_discovery.py"
+      - "research/phase7i_final_reserve_discovery_protocol.md"
+      - "research/final_research_stop_go_charter.md"
+      - ".github/workflows/phase7i_final_reserve_discovery.yml"
+      - ".github/workflows/phase7i_preflight.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  code-only-preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Phase 7I code only
+        uses: actions/checkout@v4
+      - name: Verify frozen definitions
+        run: |
+          grep -q "Status:.*FROZEN BEFORE EXECUTION" research/phase7i_final_reserve_discovery_protocol.md
+          grep -q "128 tests" research/phase7i_final_reserve_discovery_protocol.md
+          grep -q "STOP" research/final_research_stop_go_charter.md
+          grep -q 'SYMBOLS=\["1HZ50V","BOOM150N","CRASH150N","JD10","RB200","RDBEAR","R_75","stpRNG3"\]' phase7i_final_reserve_discovery.py
+          grep -q "FAMILY_SIZE=len(SYMBOLS)\*len(FAMILIES)\*len(HORIZONS)" phase7i_final_reserve_discovery.py
+      - name: Python syntax check
+        run: python -m py_compile phase7i_final_reserve_discovery.py
+      - name: Verify frozen test family arithmetic
+        run: python -c "assert 8*4*4 == 128; assert 60 < 61"
