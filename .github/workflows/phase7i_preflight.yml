@@ -2,7 +2,7 @@ name: D.A.T.E. Phase 7I - Code-Only Preflight
 
 on:
   pull_request:
-    branches: [research/phase7h-candidate-reassessment]
+    branches: [main]
     paths:
       - "phase7i_final_reserve_discovery.py"
       - "research/phase7i_final_reserve_discovery_protocol.md"
@@ -23,6 +23,8 @@ jobs:
         run: |
           grep -q "Status:.*FROZEN BEFORE EXECUTION" research/phase7i_final_reserve_discovery_protocol.md
           grep -q "128 tests" research/phase7i_final_reserve_discovery_protocol.md
+          grep -q "raw bytes" research/phase7i_final_reserve_discovery_protocol.md
+          grep -q "strictly positive OHLC" research/phase7i_final_reserve_discovery_protocol.md
           grep -q "STOP" research/final_research_stop_go_charter.md
           grep -q 'SYMBOLS=\["1HZ50V","BOOM150N","CRASH150N","JD10","RB200","RDBEAR","R_75","stpRNG3"\]' phase7i_final_reserve_discovery.py
           grep -q "FAMILY_SIZE=len(SYMBOLS)\*len(FAMILIES)\*len(HORIZONS)" phase7i_final_reserve_discovery.py
