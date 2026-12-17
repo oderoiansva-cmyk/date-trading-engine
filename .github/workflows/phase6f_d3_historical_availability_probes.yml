@@ -1,0 +1,60 @@
+name: D.A.T.E. - Phase 6F-D.3 Historical Availability Probes
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'phase6f_d3_historical_availability_probes.py'
+      - '.github/workflows/phase6f_d3_historical_availability_probes.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: date-phase6f-d3-historical-availability
+  cancel-in-progress: false
+
+jobs:
+  phase6f-d3:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout engine
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: engine
+      - name: Checkout immutable baseline archive
+        uses: actions/checkout@v4
+        with:
+          ref: research-data
+          path: archive
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install analysis dependencies
+        run: python -m pip install --disable-pip-version-check pandas websocket-client
+      - name: Rebuild D.1 inventory from immutable archive
+        working-directory: engine
+        env:
+          DATE_ARCHIVE_ROOT: ../archive/data
+        run: python -u phase6f_archive_expansion.py
+      - name: Select D.2 candidates
+        working-directory: engine
+        run: python -u phase6f_d2_backfill_candidate_selection.py
+      - name: Run D.3 public availability probes
+        working-directory: engine
+        env:
+          DATE_ARCHIVE_ROOT: ../archive/data
+        run: python -u phase6f_d3_historical_availability_probes.py
+      - name: Upload D.3 probe reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: date-phase6f-d3-historical-availability
+          path: engine/reports/phase6f_d3/
+          if-no-files-found: warn
+          retention-days: 30
