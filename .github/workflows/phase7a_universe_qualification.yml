@@ -22,10 +22,10 @@ jobs:
         with:
           ref: main
           path: engine
-      - name: Checkout immutable research archive
+      - name: Checkout D.1-pinned immutable research archive
         uses: actions/checkout@v4
         with:
-          ref: research-data
+          ref: 780a3b43f4b05618d14bbd33e510fd55adcc221b
           path: research-data
           fetch-depth: 1
       - name: Download frozen Phase 6F-D.1 inventory
