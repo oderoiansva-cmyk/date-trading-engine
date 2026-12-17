@@ -26,7 +26,7 @@ jobs:
       - name: Checkout engine code
         uses: actions/checkout@v4
         with:
-          ref: ce9fc8a26bf8ae3492ac2455e378a69b7930c77d
+          ref: 5d87b371b6bc8f8efb6e2ba7b2421c575374735b
           path: engine
 
       - name: Verify frozen protocol is present
