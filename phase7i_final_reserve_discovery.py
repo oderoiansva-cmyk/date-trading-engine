@@ -162,8 +162,13 @@ candidate=eligible[0] if eligible else None
 decision="CANDIDATE_NOMINATED_FOR_SEPARATE_PREREGISTRATION" if candidate else "STOP_NO_CANDIDATE_PASSED_FINAL_DISCOVERY_GATES"
 def write_csv(name,rows):
     if not rows: return
+    # Some summary records gain optional diagnostic fields only when tested.
+    # Use the ordered union so sparse optional fields never abort report writing.
+    fieldnames=list(dict.fromkeys(key for row in rows for key in row))
     with (OUT/name).open("w",newline="",encoding="utf-8") as f:
-        w=csv.DictWriter(f,fieldnames=list(rows[0]));w.writeheader();w.writerows(rows)
+        w=csv.DictWriter(f,fieldnames=fieldnames,extrasaction="raise")
+        w.writeheader()
+        w.writerows(rows)
 write_csv("phase7i_128_test_summary.csv",summary)
 write_csv("phase7i_input_integrity.csv",audit)
 write_csv("phase7i_selected_events.csv",all_rows)
