@@ -78,7 +78,7 @@ A discovery candidate must satisfy **all** of:
 3. Holm-adjusted p < 0.05 across the full 128-test family.
 4. Win proportion > 0.50 and 95% Wilson lower bound > 0.50.
 5. Median signed return > 0.
-6. The median signed return must be positive, and both chronological event halves must independently have a win proportion above 50% and a positive median. These predeclared median-based checks prevent a single extreme return or one narrow chronological segment from carrying nomination; report both halves for every Holm-significant cell with at least 30 events.
+6. Both chronological event halves must independently have a win proportion above 50% and a positive median. Together with the full-sample median requirement above, these predeclared median-based checks prevent a single extreme return or one narrow chronological segment from carrying nomination; report both halves for every Holm-significant cell with at least 30 events.
 7. At most one candidate may be nominated. If multiple cells qualify, select the one with the smallest Holm-adjusted p; ties are resolved by higher Wilson lower bound, then higher median return. No post-result discretionary selection.
 
 If no cell meets every condition, the result is **STOP** under the final stop/go charter. If a cell is statistically promising but the first/second-half diagnostics materially contradict, it is not eligible.
