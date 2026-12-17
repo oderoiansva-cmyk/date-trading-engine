@@ -2,6 +2,11 @@ name: D.A.T.E. - Phase 6F-D.2 Backfill Candidate Selection
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'phase6f_d2_backfill_candidate_selection.py'
+      - '.github/workflows/phase6f_d2_backfill_candidate_selection.yml'
 
 permissions:
   contents: read
