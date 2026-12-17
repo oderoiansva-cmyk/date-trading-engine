@@ -1,0 +1,56 @@
+name: D.A.T.E. - Phase 6F-D.2 Backfill Candidate Selection
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: date-phase6f-d2-backfill-selection
+  cancel-in-progress: false
+
+jobs:
+  phase6f-d2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout engine
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: engine
+      - name: Checkout historical archive read-only
+        uses: actions/checkout@v4
+        with:
+          ref: research-data
+          path: archive
+          persist-credentials: false
+      - name: Record immutable baseline commit
+        working-directory: archive
+        run: echo "DATE_ARCHIVE_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install analysis dependency
+        run: python -m pip install --disable-pip-version-check pandas
+      - name: Rebuild D.1 inventory from immutable archive
+        working-directory: engine
+        env:
+          DATE_ARCHIVE_ROOT: ../archive/data
+          DATE_ARCHIVE_COMMIT: ${{ env.DATE_ARCHIVE_COMMIT }}
+        run: python -u phase6f_archive_expansion.py
+      - name: Select D.2 backfill candidates
+        working-directory: engine
+        run: python -u phase6f_d2_backfill_candidate_selection.py
+      - name: Upload D.2 candidate selection
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: date-phase6f-d2-backfill-candidates
+          path: |
+            engine/reports/phase6f_d2/
+            engine/reports/phase6f/phase6f_symbol_collection_plan.csv
+          if-no-files-found: error
+          retention-days: 30
