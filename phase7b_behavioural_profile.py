@@ -86,7 +86,8 @@ for r in eligible:
         elif z:run=1
         else:run=0
         max_run=max(max_run,run); last=z
-    median_abs=statistics.median(absr) if absr else None\n    p95=q(absr,.95); p99=q(absr,.99)
+    median_abs=statistics.median(absr) if absr else None
+    p95=q(absr,.95); p99=q(absr,.99)
     profiles.append({
         "symbol":s,"family":fam(s),"prefix_rows":len(bars),"span_days":float(r["prefix_span_days"]),
         "returns_n":len(returns),"positive_return_pct":100*pos/max(1,len(returns)),
