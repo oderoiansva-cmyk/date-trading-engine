@@ -9,6 +9,10 @@ on:
         type: boolean
         default: false
 
+concurrency:
+  group: date-phase7g-rb100-holdout
+  cancel-in-progress: false
+
 permissions:
   contents: read
   actions: read
@@ -22,7 +26,7 @@ jobs:
       - name: Checkout engine code
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ce9fc8a26bf8ae3492ac2455e378a69b7930c77d
           path: engine
 
       - name: Verify frozen protocol is present
