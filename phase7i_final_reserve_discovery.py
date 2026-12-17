@@ -58,6 +58,7 @@ for symbol in SYMBOLS:
     path=ARCHIVE/"data"/"2026-12"/(symbol+".csv")
     if not path.is_file(): raise FileNotFoundError(path)
     # Hash complete source as opaque bytes for inventory identity; do not decode or parse suffix records.
+    # Hash complete source as opaque bytes for inventory identity; do not decode or parse suffix records.
     digest=hashlib.sha256(path.read_bytes()).hexdigest()
     expected=json.loads(meta["source_sha256"])[0]
     if digest!=expected: raise ValueError(f"{symbol}: pinned archive SHA-256 mismatch")
@@ -74,6 +75,8 @@ for symbol in SYMBOLS:
             if not all(math.isfinite(v) for v in values): raise ValueError(f"{symbol}: non-finite data at prefix row {idx}")
             epoch,op,hi,lo,cl=values
             if epoch!=int(epoch): raise ValueError(f"{symbol}: non-integer epoch at prefix row {idx}")
+            if min(op,hi,lo,cl)<=0:
+                raise ValueError(f"{symbol}: non-positive price at prefix row {idx}")
             if min(op,hi,lo,cl)<=0:
                 raise ValueError(f"{symbol}: non-positive price at prefix row {idx}")
             if not (hi>=max(op,cl) and lo<=min(op,cl) and hi>=lo):
