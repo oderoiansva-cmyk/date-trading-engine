@@ -79,7 +79,7 @@ for sym in PRIMARY:
               "signal_epoch":ts[i],"forward_signed_return_pct":ret})
     audit.append({"symbol":sym,"rows_used":len(bars),"prefix_rows_authorized":limit,
       "first_epoch":ts[0],"last_epoch":ts[-1],"archive_sha256":digest,
-      "reserved_holdout_rows_not_read":int(r["total_records"])-limit})
+      "reserved_holdout_rows_not_read":int(r["reserved_final_20pct_records_not_parsed"])})
 # Summaries and per-symbol detail; events remain overlapping by design and are not independent trades.
 groups={}
 for e in events: groups.setdefault((e["symbol"],e["family"],e["signal"],e["horizon_bars"]),[]).append(e["forward_signed_return_pct"])
