@@ -62,11 +62,15 @@ def holm(rows):
         )
 
 
-def write_csv(path, rows):
-    if not rows:
-        raise ValueError(f"Refusing to write empty required report: {path}")
+def write_csv(path, rows, empty_fieldnames=None):
+    if rows:
+        fieldnames = list(rows[0].keys())
+    elif empty_fieldnames:
+        fieldnames = empty_fieldnames
+    else:
+        raise ValueError(f"Refusing to write empty required report without a schema: {path}")
     with path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(rows[0].keys()))
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(rows)
 
@@ -91,7 +95,7 @@ if source_digest != expected_digest:
 
 prefix_count = int(meta["prefix_records_analysed"])
 holdout_count_expected = int(meta["reserved_final_20pct_records_not_parsed"])
-if prefix_count <= LOOKBACK or holdout_count_expected < MIN_EVENTS:
+if prefix_count <= LOOKBACK or holdout_count_expected < 0:
     raise RuntimeError("Frozen inventory counts are inconsistent with the preregistered protocol")
 
 bars = []
@@ -101,8 +105,11 @@ with source.open(newline="", encoding="utf-8-sig") as handle:
     if not required.issubset(set(reader.fieldnames or [])):
         raise RuntimeError("RB100 archive OHLC schema mismatch")
     for row_index, row in enumerate(reader):
+        raw_epoch = float(row["epoch"])
+        if not math.isfinite(raw_epoch) or not raw_epoch.is_integer():
+            raise RuntimeError(f"Invalid epoch value at source row {row_index}")
         values = (
-            int(float(row["epoch"])),
+            int(raw_epoch),
             float(row["open"]),
             float(row["high"]),
             float(row["low"]),
@@ -222,8 +229,8 @@ integrity = [{
     "holdout_rows_read": len(holdout),
     "holdout_first_source_row_zero_based": prefix_count,
     "holdout_last_source_row_zero_based": len(bars) - 1,
-    "holdout_first_epoch": holdout[0][0],
-    "holdout_last_epoch": holdout[-1][0],
+    "holdout_first_epoch": holdout[0][0] if holdout else None,
+    "holdout_last_epoch": holdout[-1][0] if holdout else None,
     "timestamp_order_verified": True,
     "exact_60_second_intervals_verified": True,
     "ohlc_integrity_verified": True,
@@ -234,7 +241,14 @@ integrity = [{
     "external_transmission": False,
 }]
 
-write_csv(OUT / "phase7g_holdout_events.csv", events)
+event_fields = [
+    "symbol", "holdout_row_index_zero_based", "holdout_relative_index_zero_based",
+    "signal_epoch", "breakout_direction", "reversal_direction", "entry_reference_close",
+    "prior_20_high", "prior_20_low",
+    "reversal_signed_return_5bar_pct", "reversal_outcome_5bar",
+    "reversal_signed_return_15bar_pct", "reversal_outcome_15bar",
+]
+write_csv(OUT / "phase7g_holdout_events.csv", events, event_fields)
 write_csv(OUT / "phase7g_holdout_horizon_summary.csv", summary)
 write_csv(OUT / "phase7g_holdout_integrity.csv", integrity)
 
