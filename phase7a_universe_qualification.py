@@ -54,7 +54,7 @@ for r in rows:
         "zero_gap_intervals": int(r["gap_intervals_over_60s"]) == 0,
         "zero_estimated_missing_minutes": int(r["estimated_missing_minutes_inside_prefix"]) == 0,
     }
-    archive_file = ARCHIVE_ROOT / "archive" / "data" / "2026-12" / f"{symbol}.csv"
+    archive_file = ARCHIVE_ROOT / "data" / "2026-12" / f"{symbol}.csv"
     exists = archive_file.is_file()
     checks["archive_source_present"] = exists
     actual_hash = None
