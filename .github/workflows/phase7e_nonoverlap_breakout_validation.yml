@@ -1,0 +1,48 @@
+name: D.A.T.E. Phase 7E - Non-overlapping Breakout Robustness Check
+on:
+  push:
+    branches: [main]
+    paths:
+      - "phase7e_nonoverlap_breakout_validation.py"
+      - ".github/workflows/phase7e_nonoverlap_breakout_validation.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  nonoverlap-robustness-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout engine code
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: engine
+      - name: Checkout immutable D.1 archive baseline
+        uses: actions/checkout@v4
+        with:
+          ref: 780a3b43f4b05618d14bbd33e510fd55adcc221b
+          path: research-data
+          fetch-depth: 1
+      - name: Download frozen D.1 coverage inventory
+        uses: actions/download-artifact@v4
+        with:
+          name: date-phase6f-archive-expansion-plan
+          path: engine/input/phase6f_d1
+          run-id: 49815754340
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Run Phase 7E
+        working-directory: engine
+        env:
+          PHASE7E_INPUT: input/phase6f_d1
+          PHASE7E_ARCHIVE: ../research-data
+          PHASE7E_OUTPUT: reports/phase7e
+        run: python phase7e_nonoverlap_breakout_validation.py
+      - name: Upload Phase 7E reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: date-phase7e-nonoverlap-breakout-validation
+          path: engine/reports/phase7e/
+          if-no-files-found: error
+          retention-days: 30
