@@ -1,0 +1,44 @@
+name: D.A.T.E. - Phase 6F-D.5 Candidate Archive Review
+on:
+  push:
+    branches: [main]
+    paths:
+      - "phase6f_d5_candidate_archive_review.py"
+      - ".github/workflows/phase6f_d5_candidate_archive_review.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout engine
+        uses: actions/checkout@v4
+      - name: Checkout immutable research archive
+        uses: actions/checkout@v4
+        with:
+          ref: research-data
+          path: archive
+          persist-credentials: false
+      - name: Download D.4 staging artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: date-phase6f-d4-controlled-wave1-backfill
+          path: d4_artifact
+          run-id: 50059096827
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Independently validate candidates against archive
+        run: python -u phase6f_d5_candidate_archive_review.py
+      - name: Upload review report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: date-phase6f-d5-candidate-archive-review
+          path: reports/phase6f_d5/
+          if-no-files-found: warn
+          retention-days: 30
