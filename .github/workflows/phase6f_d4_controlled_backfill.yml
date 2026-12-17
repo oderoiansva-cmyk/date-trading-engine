@@ -1,0 +1,60 @@
+name: D.A.T.E. - Phase 6F-D.4 Controlled Wave 1 Backfill
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'phase6f_d4_controlled_backfill.py'
+      - '.github/workflows/phase6f_d4_controlled_backfill.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: date-phase6f-d4-controlled-backfill
+  cancel-in-progress: false
+
+jobs:
+  phase6f-d4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout engine
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: engine
+      - name: Checkout immutable baseline archive
+        uses: actions/checkout@v4
+        with:
+          ref: research-data
+          path: archive
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install analysis dependencies
+        run: python -m pip install --disable-pip-version-check pandas websocket-client
+      - name: Rebuild D.1 inventory from immutable archive
+        working-directory: engine
+        env:
+          DATE_ARCHIVE_ROOT: ../archive/data
+        run: python -u phase6f_archive_expansion.py
+      - name: Run D.2 candidate selection
+        working-directory: engine
+        run: python -u phase6f_d2_backfill_candidate_selection.py
+      - name: Collect controlled Wave 1 backfill
+        working-directory: engine
+        env:
+          DATE_ARCHIVE_ROOT: ../archive/data
+        run: python -u phase6f_d4_controlled_backfill.py
+      - name: Upload D.4 staging candidates and report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: date-phase6f-d4-controlled-wave1-backfill
+          path: engine/reports/phase6f_d4/
+          if-no-files-found: warn
+          retention-days: 30
