@@ -26,7 +26,7 @@ jobs:
       - name: Checkout frozen Phase 7I engine and protocol
         uses: actions/checkout@v4
         with:
-          ref: 5377f3e0f7fa4b00dc45a4a94110957bd6ae65c6
+          ref: 5747102ec1f47fa4099b6417e0891ae5049fa47d
           path: engine
 
       - name: Verify frozen protocol and runner
