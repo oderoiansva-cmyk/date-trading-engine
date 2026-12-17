@@ -271,7 +271,7 @@ report = {
     "profitability_established": False,
     "deployment_status": "NOT AUTHORIZED",
     "data_policy": {
-        "first_80_percent_used_only_for_fixed_boundary_and_lookback_exclusion": True,
+        "first_80_percent_used_only_to_establish_holdout_boundary": True,
         "no_discovery_prefix_rows_used_as_events_or_outcomes": True,
         "reserved_final_20_percent_used_once_for_frozen_test": True,
         "archive_modified": False,
