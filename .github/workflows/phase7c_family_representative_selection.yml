@@ -1,0 +1,42 @@
+name: D.A.T.E. Phase 7C - Family Representative Selection
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "phase7c_family_representative_selection.py"
+      - ".github/workflows/phase7c_family_representative_selection.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  select-representatives:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout engine code
+        uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Download completed Phase 7B profiles
+        uses: actions/download-artifact@v4
+        with:
+          name: date-phase7b-47-instrument-behavioural-profiles
+          path: input/phase7b
+          run-id: 50063983526
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Run family representative selection
+        env:
+          PHASE7C_INPUT: input/phase7b
+          PHASE7C_OUTPUT: reports/phase7c
+        run: python phase7c_family_representative_selection.py
+      - name: Upload Phase 7C reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: date-phase7c-family-representatives
+          path: reports/phase7c/
+          if-no-files-found: error
+          retention-days: 30
