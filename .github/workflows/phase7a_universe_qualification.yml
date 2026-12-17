@@ -1,0 +1,51 @@
+name: D.A.T.E. Phase 7A - 47-Instrument Universe Qualification
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "phase7a_universe_qualification.py"
+      - ".github/workflows/phase7a_universe_qualification.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  qualify-universe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout engine code
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: engine
+      - name: Checkout immutable research archive
+        uses: actions/checkout@v4
+        with:
+          ref: research-data
+          path: research-data
+          fetch-depth: 1
+      - name: Download frozen Phase 6F-D.1 inventory
+        uses: actions/download-artifact@v4
+        with:
+          name: date-phase6f-archive-expansion-plan
+          path: engine/input/phase6f_d1
+          run-id: 49815754340
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Run Phase 7A qualification
+        working-directory: engine
+        env:
+          PHASE7A_INPUT: input/phase6f_d1
+          PHASE7A_ARCHIVE: ../research-data
+          PHASE7A_OUTPUT: reports/phase7a
+        run: python phase7a_universe_qualification.py
+      - name: Upload qualification report
+        uses: actions/upload-artifact@v4
+        with:
+          name: date-phase7a-47-instrument-universe
+          path: engine/reports/phase7a/
+          if-no-files-found: error
+          retention-days: 30
