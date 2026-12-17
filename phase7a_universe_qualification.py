@@ -126,7 +126,7 @@ with (OUT / "phase7a_qualified_universe.csv").open("w", newline="", encoding="ut
 with (OUT / "phase7a_exclusions.csv").open("w", newline="", encoding="utf-8") as f:
     fields = ["symbol","family","checks","qualification_note"]
     w = csv.DictWriter(f, fieldnames=fields); w.writeheader()
-    for x in excluded: w.writerow({**x, "checks": json.dumps(x["checks"], sort_keys=True)})
+    for x in excluded: w.writerow({"symbol": x["symbol"], "family": x["family"], "checks": json.dumps(x["checks"], sort_keys=True), "qualification_note": x["qualification_note"]})
 (OUT / "phase7a_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
 print(json.dumps(summary, indent=2))
 if len(qualified) != 47:
